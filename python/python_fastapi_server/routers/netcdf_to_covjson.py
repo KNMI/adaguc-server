@@ -448,7 +448,7 @@ def netcdf_to_cube_coverages(
     netcdfdataset: netCDF4.Dataset,
     translate_names: dict[str, str],
     translate_dims: dict[str, str],
-    requested_parameter: str | None = None,
+    requested_parameter: str | dict[str, str] | None = None,
 ) -> list[CubeCoverage]:
     """Converts a netcdf dataset to the coverages of a cube, each with the values of its range as an array
 
@@ -457,6 +457,10 @@ def netcdf_to_cube_coverages(
     each variable, named "<parameter>.<variable>" as in position queries. Without requested_parameter the name of the
     layer is looked up in translate_names by the name of the variable, which cannot tell apart layers that share a
     variable.
+
+    A NetCDF that was requested for more than one parameter, each of a layer with one variable, takes a dict as
+    requested_parameter: the parameter of each of its variables, by the name of the variable. The coverages are in the
+    order of that dict.
 
     Returns:
         list[CubeCoverage]: a coverage for every variable and custom-dimension value
@@ -470,14 +474,22 @@ def netcdf_to_cube_coverages(
     # The grid variables of the NetCDF file; the others are coordinates and the like
     grid_variables = [name for name in netcdfdataset.variables if "grid_mapping" in netcdfdataset.variables[name].ncattrs()]
 
+    # The number of variables of the layer of a variable: all grid variables of the file, or one for each parameter
+    variables_of_layer = len(grid_variables)
+    if isinstance(requested_parameter, dict):
+        variables_of_layer = 1
+        grid_variables = [name for name in requested_parameter if name in grid_variables]
+
     coverages = []
     for variablename in grid_variables:
         variable = netcdfdataset.variables[variablename]
         if requested_parameter is None:
             layer_name = range_name = translate_names.get(variablename, variablename)
+        elif isinstance(requested_parameter, dict):
+            layer_name = range_name = requested_parameter[variablename]
         else:
             layer_name = requested_parameter
-            range_name = requested_parameter if len(grid_variables) == 1 else f"{requested_parameter}.{variablename}"
+            range_name = requested_parameter if variables_of_layer == 1 else f"{requested_parameter}.{variablename}"
 
         layer_metadata = metadata[layer_name]
         layer_dimensions = layer_metadata.get("dims") or {}
@@ -543,7 +555,7 @@ def netcdf_to_cube_coverages(
                 parameter_standard_name = getattr(variable, "standard_name")
             else:
                 parameter_standard_name = variablename
-            if len(grid_variables) > 1 and "standard_name" in variable.ncattrs():
+            if variables_of_layer > 1 and "standard_name" in variable.ncattrs():
                 # A variable of a layer with more variables, like a wind component: its own standard name
                 parameter_standard_name = getattr(variable, "standard_name")
 
@@ -597,15 +609,28 @@ class CubeParameterError(Exception):
     """The NetCDF of a parameter could not be read, for example because adaguc-server answered with an error message"""
 
 
+def variable_of_parameter(metadata: dict[str, Any], parameter_name: str) -> str | None:
+    """The name of the variable of a parameter (layer) that has one variable; None for a layer with more or without"""
+    variables = (metadata.get(parameter_name, {}).get("layer") or {}).get("variables") or []
+    if len(variables) != 1:
+        return None
+    return variables[0].get("variableName")
+
+
 def cube_responses_to_covjson(
-    responses: list[tuple[str, bytes]],
+    responses: list[tuple[str | list[str], bytes]],
     metadata: dict[str, Any],
     translate_names: dict[str, str],
     translate_dims: dict[str, str],
+    parameter_order: list[str] | None = None,
 ) -> bytes | None:
     """
-    The CoverageJSON, serialized, of the NetCDF that adaguc-server returned for each parameter of a cube request:
+    The CoverageJSON, serialized, of the NetCDF files that adaguc-server returned for the parameters of a cube request:
     one Coverage, or a CoverageCollection. None when there is no coverage.
+
+    Each response is the name of a parameter with its NetCDF, or a list of the names of the parameters that are
+    together in one NetCDF (see get_coverages in routers/edr_cube.py). The coverages are in the order of parameter_order,
+    the order in which the parameters were asked for; without it, in the order of the responses.
 
     Runs in a separate process (see routers/edr_cube.py): for a large cube, like millions of values, converting and
     serializing takes Python work that holds the GIL, which would hold up all other requests of the server.
@@ -613,13 +638,23 @@ def cube_responses_to_covjson(
     Raises:
         CubeParameterError: with the parameter name, when its NetCDF cannot be read
     """
-    cube_coverages: list[CubeCoverage] = []
-    for parameter_name, netcdf in responses:
+    coverages_of_parameter: dict[str, list[CubeCoverage]] = {}
+    for parameters, netcdf in responses:
+        parameter_names = [parameters] if isinstance(parameters, str) else list(parameters)
         try:
-            with netCDF4.Dataset(f"{parameter_name}.nc", memory=netcdf) as dataset:
-                cube_coverages.extend(netcdf_to_cube_coverages(metadata, dataset, translate_names, translate_dims, parameter_name))
+            with netCDF4.Dataset(f"{parameter_names[0]}.nc", memory=netcdf) as dataset:
+                if len(parameter_names) == 1:
+                    coverages = netcdf_to_cube_coverages(metadata, dataset, translate_names, translate_dims, parameter_names[0])
+                    coverages_of_parameter.setdefault(parameter_names[0], []).extend(coverages)
+                else:
+                    parameter_of_variable = {variable_of_parameter(metadata, name): name for name in parameter_names}
+                    for coverage in netcdf_to_cube_coverages(metadata, dataset, translate_names, translate_dims, parameter_of_variable):
+                        coverages_of_parameter.setdefault(coverage.range_name, []).append(coverage)
         except OSError as exc:
-            raise CubeParameterError(parameter_name) from exc
+            raise CubeParameterError(",".join(parameter_names)) from exc
+    order = [name for name in (parameter_order or []) if name in coverages_of_parameter]
+    order += [name for name in coverages_of_parameter if name not in order]
+    cube_coverages = [coverage for name in order for coverage in coverages_of_parameter[name]]
     if not cube_coverages:
         return None
     return cube_coverages_json(cube_coverages)

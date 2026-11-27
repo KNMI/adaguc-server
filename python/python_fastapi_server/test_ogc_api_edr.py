@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from pyproj import CRS, Transformer
 from adaguc.AdagucTestTools import AdagucTestTools
+from fastapi import Response
 from fastapi.testclient import TestClient
 
 from main import app
@@ -716,19 +717,29 @@ def test_trace_timings_header(client: TestClient):
         assert len(metadata_trace_headers) == 1
         assert metadata_trace_headers[0] != ""
 
-        # Cube with two parameters makes two internal adaguc data calls, one per parameter,
-        # so both of their headers are expected to be propagated, alongside the single
-        # getmetadata call cube makes regardless of the number of parameters.
+        # Cube with two parameters that adaguc-server returns in one file makes one internal adaguc
+        # data call for both, alongside the single getmetadata call cube makes regardless of the
+        # number of parameters.
         resp = client.get(
             "/edr/collections/testcollection.testcollection/cube?bbox=5.5,52.5,7.5,53.5&datetime=2024-06-01T01:00:00Z&parameter-name=testdata,testdata2&z=30"
         )
         assert resp.status_code == 200
         trace_headers = resp.headers.get_list("x-trace-timings")
-        assert len(trace_headers) == 2
+        assert len(trace_headers) == 1
         assert all(h != "" for h in trace_headers)
         metadata_trace_headers = resp.headers.get_list("x-trace-timings-metadata")
         assert len(metadata_trace_headers) == 1
         assert metadata_trace_headers[0] != ""
+
+        # Cube with two parameters of the same variable, the wind speed in two units, makes two
+        # internal adaguc data calls, one per parameter: both of their headers are propagated.
+        resp = client.get(
+            "/edr/collections/adaguc.tests.arcus_uwcw.hagl_member/cube?bbox=4,51,7,53&resolution-x=2&resolution-y=2&parameter-name=wind_speed_hagl_kts,wind_speed_hagl_ms"
+        )
+        assert resp.status_code == 200
+        trace_headers = resp.headers.get_list("x-trace-timings")
+        assert len(trace_headers) == 2
+        assert all(h != "" for h in trace_headers)
 
         # Collection-by-id makes two getmetadata calls in a row (once to find the latest
         # instance, once more with that instance), so two metadata headers are expected.
@@ -2062,35 +2073,118 @@ def test_cube_of_a_part_of_the_grid(client: TestClient, orientation):
     assert resp.json()["ranges"][parameter]["values"] == [row * 100 + column]
 
 
-def test_cube_reads_its_parameters_at_the_same_time_and_keeps_their_order(monkeypatch):
+def test_cube_groups_the_parameters_that_can_share_a_file():
     """
-    A cube sends a WCS request for each parameter. They run at the same time, at most get_parallel_parameters() of them,
-    and the results are in the order of the requests, also when a later one is ready first.
+    A cube asks adaguc-server for the parameters with the same grid, times and levels in one WCS request, which opens
+    their files once. Not together: parameters with another request, a layer with more than one variable, and layers
+    of the same variable.
     """
-    running, most_running = 0, 0
+    variables = {"t": ["ta"], "p": ["pa"], "td": ["tda"], "wind": ["u", "v"], "t_fahrenheit": ["ta"], "p_other_level": ["pb"], "t2m": ["t2"]}
+    collection_metadata = {name: {"layer": {"variables": [{"variableName": variable} for variable in names]}} for name, names in variables.items()}
+    same = {"dataset": "model", "bbox": "0,50,10,60", "time": "*", "elevation": "*"}
+    queries = {
+        "t": same,
+        "p": dict(same),
+        "wind": dict(same),
+        "t_fahrenheit": dict(same),
+        "p_other_level": same | {"elevation": "500"},
+        "td": dict(same),
+        "t2m": same | {"elevation": "500"},
+    }
+    assert edr_cube.group_parameters(queries, collection_metadata) == [["t", "p", "td"], ["wind"], ["t_fahrenheit"], ["p_other_level", "t2m"]]
+    # One parameter, and a parameter without metadata of its variables
+    assert edr_cube.group_parameters({"t": same}, collection_metadata) == [["t"]]
+    assert edr_cube.group_parameters({"unknown": same, "t": same, "p": same}, collection_metadata) == [["unknown"], ["t", "p"]]
+
+
+def test_cube_asks_for_each_parameter_when_they_cannot_be_in_one_file(monkeypatch):
+    """
+    When adaguc-server cannot put the parameters of a group in one file, the cube asks for each of them on its own. A
+    parameter without data is left out, as before.
+    """
+    netcdf = b"\x89HDF\r\n\x1a\n"
+    requested = []
 
     async def call_adaguc(url):
-        nonlocal running, most_running
-        running += 1
-        most_running = max(most_running, running)
-        # The first request takes the longest
-        await asyncio.sleep(0.05 if url == b"parameter 0" else 0.01)
-        running -= 1
-        return (1 if url == b"parameter 2" else 0), b"coverage of " + url, {"x": url}
+        coverage = dict(term.split("=") for term in url.decode().split("&"))["coverage"]
+        requested.append(coverage)
+        if "%2C" in coverage:
+            return 0, b"Content of an error message", {}
+        if coverage == "p":
+            return 1, b"no data", {}
+        return 0, netcdf + coverage.encode(), {}
 
     monkeypatch.setattr(edr_cube, "call_adaguc", call_adaguc)
-    monkeypatch.setattr(edr_cube, "ADAGUC_NUMPARALLELPROCESSES", 4)
-    assert edr_cube.get_parallel_parameters() == 3
-    urls = [f"parameter {index}".encode() for index in range(7)]
-    results = asyncio.run(edr_cube.get_coverages(urls))
-    assert [body for _, body, _ in results] == [b"coverage of " + url for url in urls]
-    # A request that failed keeps its place, with its status
-    assert [status for status, _, _ in results] == [0, 0, 1, 0, 0, 0, 0]
-    assert most_running == 3
+    collection_metadata = {name: {"layer": {"variables": [{"variableName": name + "_variable"}]}} for name in ("t", "p", "td")}
+    queries = {name: {"dataset": "model"} for name in ("t", "p", "td")}
+    responses, status = asyncio.run(edr_cube.get_coverages(queries, collection_metadata, Response()))
+    assert requested == ["t%2Cp%2Ctd", "t", "p", "td"]
+    assert responses == [(["t"], netcdf + b"t"), (["td"], netcdf + b"td")]
+    assert status == 0
 
-    # With room for one or two requests on the server, a cube sends one at a time
-    for processes in (1, 2):
-        monkeypatch.setattr(edr_cube, "ADAGUC_NUMPARALLELPROCESSES", processes)
-        most_running = 0
-        assert len(asyncio.run(edr_cube.get_coverages(urls))) == 7
-        assert most_running == 1
+    # In one file: one request
+    async def call_adaguc_together(url):
+        requested.append(dict(term.split("=") for term in url.decode().split("&"))["coverage"])
+        return 0, netcdf, {}
+
+    requested.clear()
+    monkeypatch.setattr(edr_cube, "call_adaguc", call_adaguc_together)
+    responses, status = asyncio.run(edr_cube.get_coverages(queries, collection_metadata, Response()))
+    assert requested == ["t%2Cp%2Ctd"]
+    assert responses == [(["t", "p", "td"], netcdf)]
+
+
+def test_cube_max_cells(client: TestClient, monkeypatch):
+    """
+    ADAGUC_EDR_CUBE_MAX_CELLS is the largest number of values that a cube query returns for a parameter: its positions
+    in x times those in y, for every time step and level. A cube with more gives HTTP 413 with a message that tells what
+    was asked for and what the limit is, as OGC API EDR asks. adaguc-server refuses such a cube before it reads data.
+    """
+    cube = "/edr/collections/testcollection.testcollection/cube?bbox=5.5,52.5,7.5,53.5&datetime=2024-06-01T01:00:00Z&resolution-x=4&resolution-y=3"
+    one_level = cube + "&parameter-name=testdata&z=30"
+
+    # 4 x 3 positions of one time step and level: 12 values
+    monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", "12")
+    resp = client.get(one_level)
+    assert resp.status_code == 200, resp.text
+    assert len(resp.json()["ranges"]["testdata"]["values"]) == 12
+
+    monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", "11")
+    resp = client.get(one_level)
+    assert resp.status_code == 413, resp.text
+    assert resp.json() == {
+        "code": "413",
+        "description": "The cube of parameter testdata has 12 values: 4 x 3 positions for 1 time steps, levels or other dimension values. "
+        "That is more than the maximum of 11 values for a parameter of a cube query. "
+        "Ask for a smaller bbox, for fewer time steps or levels, or for fewer positions with resolution-x and resolution-y.",
+    }
+
+    # The limit is for each parameter, also for parameters that adaguc-server returns in one file: testdata has 4 levels
+    # here and testdata2 has 3, so 48 and 36 values
+    all_levels = cube + "&parameter-name=testdata,testdata2&z=*"
+    monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", "48")
+    resp = client.get(all_levels)
+    assert resp.status_code == 200, resp.text
+    assert [len(coverage["ranges"][name]["values"]) for coverage, name in zip(resp.json()["coverages"], ("testdata", "testdata2"))] == [48, 36]
+    monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", "47")
+    resp = client.get(all_levels)
+    assert resp.status_code == 413, resp.text
+    assert resp.json()["description"].startswith("The cube of parameter testdata has 48 values: 4 x 3 positions for 4 time steps")
+
+    # Not set, or not a whole number of at least 1: no limit
+    for value in ("", "0", "-5", "many", "1.5"):
+        monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", value)
+        assert edr_cube.get_max_cells() is None
+        assert client.get(one_level).status_code == 200
+    monkeypatch.delenv("ADAGUC_EDR_CUBE_MAX_CELLS")
+    assert edr_cube.get_max_cells() is None
+    monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", " 1000000 ")
+    assert edr_cube.get_max_cells() == 1000000
+
+
+def test_openapi_describes_the_413_of_a_cube(client: TestClient):
+    """The OpenAPI document has the 413 of a cube above ADAGUC_EDR_CUBE_MAX_CELLS, for the cube queries only"""
+    api = client.get("/edr/openapi.json").json()
+    for path, path_item in api["paths"].items():
+        for operation in path_item.values():
+            assert ("413" in operation["responses"]) == path.endswith("/cube"), path

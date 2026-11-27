@@ -13,12 +13,12 @@ import asyncio
 import logging
 import multiprocessing
 import os
+import re
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 import time
 from typing_extensions import Annotated
 
-from adaguc.CGIRunner import ADAGUC_NUMPARALLELPROCESSES
 from covjson_pydantic.coverage import Coverage, CoverageCollection
 from fastapi import Query, Request, APIRouter, Response
 
@@ -38,7 +38,7 @@ from .utils.edr_utils import (
 )
 
 
-from .netcdf_to_covjson import CubeParameterError, cube_responses_to_covjson
+from .netcdf_to_covjson import CubeParameterError, cube_responses_to_covjson, variable_of_parameter
 from .utils.native_grid import MAX_POSITIONS, NATIVE_CRS, check_crs, get_native_grid_query
 from .utils.ogcapi_tools import call_adaguc
 
@@ -160,7 +160,8 @@ async def get_coll_inst_cube(
     datetime_arg = datetime_par
     if datetime_par is None:
         datetime_arg = "*"
-    urlrequests = []
+    max_cells = get_max_cells()
+    queries: dict[str, dict] = {}
     for parameter_name in parameter_names:
         vertical_dim = get_vertical_query(metadata, collection_name, parameter_name, z_par)
 
@@ -171,7 +172,6 @@ async def get_coll_inst_cube(
             "request": "getcoverage",
             "format": "NetCDF4",
             "crs": "EPSG:4326",
-            "coverage": parameter_name,
             "bbox": bbox,
             "time": datetime_arg,
         }
@@ -184,23 +184,17 @@ async def get_coll_inst_cube(
             query.update(width=positions_x, height=positions_y)
         elif resolution_x is not None and resolution_y is not None:
             query.update(get_cellsize_query(bbox, resolution_x, resolution_y))
-        urlrequests.append(encode_native_query(query, [*custom_dims, vertical_dim]))
+        query.update(term.split("=", 1) for term in [*custom_dims, vertical_dim] if term)
+        if max_cells is not None:
+            query["maxcells"] = max_cells
+        queries[parameter_name] = query
 
-    # The parameters are read at the same time, and returned in the order in which they were asked for
-    results = await get_coverages(urlrequests)
-
-    responses: list[tuple[str, bytes]] = []
-    status = 0
-    for parameter_name, (status, wcs_response, headers) in zip(parameter_names, results):
-        propagate_data_headers(response, headers)
-        if status != 0:
-            continue
-        responses.append((parameter_name, wcs_response))
+    responses, status = await get_coverages(queries, metadata[collection_name], response)
 
     if len(responses) == 0:
         raise exc_failed_call(f"cube call failed for parameters {','.join(parameter_names)} [{status}]")
     try:
-        body = await convert_in_process(responses, metadata[collection_name], translate_names, translate_dims)
+        body = await convert_in_process(responses, metadata[collection_name], translate_names, translate_dims, parameter_names)
     except CubeParameterError as exc:
         # adaguc-server can refuse a request (like a grid above its size limit) with an error message instead of NetCDF
         raise exc_failed_call(f"cube call failed for parameter {exc}") from exc
@@ -209,31 +203,116 @@ async def get_coll_inst_cube(
     return CovJSONResponse(body, headers=response.headers)
 
 
-def get_parallel_parameters() -> int:
+def get_max_cells() -> int | None:
     """
-    The number of parameters of one cube request that are read at the same time. Each is a WCS request to adaguc-server,
-    of which ADAGUC_NUMPARALLELPROCESSES run at the same time for all requests together. One of those is left for other
-    requests: a cube with many parameters of many time steps does not keep all of them busy.
+    The largest number of values that a cube query returns for a parameter: ADAGUC_EDR_CUBE_MAX_CELLS, a whole number
+    of at least 1. The values of a parameter are its positions in x times those in y, for every time step, level and
+    other dimension value. Not set: no limit. Another value is ignored, with a warning in the log: a wrong value must
+    not stop the server from starting, so it is read here and not when this module is imported.
     """
-    return max(1, ADAGUC_NUMPARALLELPROCESSES - 1)
+    value = os.environ.get("ADAGUC_EDR_CUBE_MAX_CELLS", "").strip()
+    if value == "":
+        return None
+    try:
+        max_cells = int(value)
+    except ValueError:
+        max_cells = 0
+    if max_cells < 1:
+        logger.warning("Ignoring ADAGUC_EDR_CUBE_MAX_CELLS=%s, expected a whole number of at least 1. Cube queries have no limit.", value)
+        return None
+    return max_cells
 
 
-async def get_coverages(urlrequests: list[bytes]) -> list[tuple]:
-    """
-    The (status, body, headers) of a WCS request for each url, in the order of the urls. The requests run at the same
-    time, at most get_parallel_parameters() of them: a cube takes about as long as its slowest parameters, not as long
-    as all of them one after the other.
-    """
-    limit = asyncio.Semaphore(get_parallel_parameters())
+# What adaguc-server answers to a WCS request with MAXCELLS for a coverage with more cells, see CNetCDFDataWriter::init
+ABOVE_MAX_CELLS = re.compile(rb"The coverage of \[(.*?)\] has (\d+) cells \((\d+) x (\d+) cells for (\d+) time steps.*?more than the maximum of (\d+) cells")
 
-    async def get_coverage(urlrequest: bytes) -> tuple:
-        async with limit:
-            start = time.time()
-            status, wcs_response, headers = await call_adaguc(url=urlrequest)
-            logger.info("status: %d [%f]", status, time.time() - start)
-            return status, wcs_response, headers
 
-    return await asyncio.gather(*(get_coverage(urlrequest) for urlrequest in urlrequests))
+def raise_when_above_max_cells(wcs_response: bytes | None, parameter_names: list[str], collection_metadata: dict):
+    """
+    Raises an HTTP 413 when adaguc-server refused the WCS request of these parameters because one of them has more
+    values than ADAGUC_EDR_CUBE_MAX_CELLS, with what was asked for and what the limit is: OGC API EDR asks for a message
+    that explains the limit.
+    """
+    found = ABOVE_MAX_CELLS.search(wcs_response or b"")
+    if found is None:
+        return
+    variable = found.group(1).decode("utf-8", errors="replace")
+    cells, positions_x, positions_y, steps, max_cells = (int(value) for value in found.groups()[1:])
+    parameter_name = next((name for name in parameter_names if variable_of_parameter(collection_metadata, name) == variable), parameter_names[0])
+    raise EdrException(
+        code=413,
+        description=(
+            f"The cube of parameter {parameter_name} has {cells} values: {positions_x} x {positions_y} positions for {steps} time steps, levels "
+            f"or other dimension values. That is more than the maximum of {max_cells} values for a parameter of a cube query. "
+            "Ask for a smaller bbox, for fewer time steps or levels, or for fewer positions with resolution-x and resolution-y."
+        ),
+    )
+
+
+def group_parameters(queries: dict[str, dict], collection_metadata: dict) -> list[list[str]]:
+    """
+    The parameters of a cube query, in groups that adaguc-server can return in one WCS request: one NetCDF file with a
+    variable for each parameter. The parameters of a model are often in the same files; one request opens each of those
+    files once for all its parameters, where a request for each parameter opens them again for every parameter.
+
+    Parameters are in the same group when the WCS request for them is the same but for the name of the coverage: the
+    same grid, time steps, levels and other dimensions. A parameter is in a group of its own when its layer has more
+    than one variable (like wind components), or the variable of another parameter of the group (like the wind speed
+    in two units): the variables of a NetCDF file have the names of the variables of the layers.
+    """
+    groups: list[tuple[dict, list[str], set[str]]] = []
+    for parameter_name, query in queries.items():
+        variable = variable_of_parameter(collection_metadata, parameter_name)
+        group = None
+        if variable is not None:
+            group = next((group for group in groups if group[0] == query and group[2] and variable not in group[2]), None)
+        if group is None:
+            # A parameter that cannot share a file has no variables to share one with: nothing joins its group
+            groups.append((query, [parameter_name], {variable} if variable is not None else set()))
+        else:
+            group[1].append(parameter_name)
+            group[2].add(variable)
+    return [parameter_names for _, parameter_names, _ in groups]
+
+
+def is_netcdf(body: bytes | None) -> bool:
+    """The body of a response is a NetCDF file, and not a message of adaguc-server about what went wrong"""
+    return body is not None and (body[:4] == b"\x89HDF" or body[:3] == b"CDF")
+
+
+async def get_coverages(queries: dict[str, dict], collection_metadata: dict, response: Response) -> tuple[list[tuple[list[str], bytes]], int]:
+    """
+    The NetCDF of the parameters of a cube query, each with the names of the parameters in it, and the status of the
+    last WCS request. The parameters of a group (see group_parameters) are asked for in one WCS request. When
+    adaguc-server cannot put them in one file, each parameter of the group is asked for on its own. A parameter
+    without data is left out.
+    """
+    responses: list[tuple[list[str], bytes]] = []
+    status = 0
+
+    async def get_coverage(parameter_names: list[str]) -> bool:
+        nonlocal status
+        query = queries[parameter_names[0]] | {"coverage": ",".join(parameter_names)}
+        start = time.time()
+        status, wcs_response, headers = await call_adaguc(url=encode_native_query(query))
+        logger.info("status: %d [%f]", status, time.time() - start)
+        if not is_netcdf(wcs_response):
+            raise_when_above_max_cells(wcs_response, parameter_names, collection_metadata)
+        together = len(parameter_names) > 1
+        if together and (status != 0 or not is_netcdf(wcs_response)):
+            # Not in one file: each parameter is asked for on its own
+            return False
+        propagate_data_headers(response, headers)
+        if status != 0:
+            return False
+        responses.append((parameter_names, wcs_response))
+        return True
+
+    for parameter_names in group_parameters(queries, collection_metadata):
+        if not await get_coverage(parameter_names) and len(parameter_names) > 1:
+            for parameter_name in parameter_names:
+                await get_coverage([parameter_name])
+    return responses, status
 
 
 # Converting a large cube to CoverageJSON is Python work of seconds that holds the GIL: on the event loop, or on a thread of
@@ -271,7 +350,9 @@ def make_conversion_pool() -> ProcessPoolExecutor:
     return ProcessPoolExecutor(max_workers=get_conversion_processes(), mp_context=multiprocessing.get_context("forkserver"))
 
 
-async def convert_in_process(responses: list[tuple[str, bytes]], collection_metadata: dict, translate_names: dict, translate_dims: dict) -> bytes | None:
+async def convert_in_process(
+    responses: list[tuple[str | list[str], bytes]], collection_metadata: dict, translate_names: dict, translate_dims: dict, parameter_order: list[str] | None = None
+) -> bytes | None:
     """
     cube_responses_to_covjson in the conversion pool. A pool of which a process died (for example killed for using too
     much memory) is made again; the requests that were waiting for it get a 500, not a 400: they were valid.
@@ -281,7 +362,7 @@ async def convert_in_process(responses: list[tuple[str, bytes]], collection_meta
         _conversion_pool = make_conversion_pool()
     pool = _conversion_pool
     try:
-        return await asyncio.get_running_loop().run_in_executor(pool, cube_responses_to_covjson, responses, collection_metadata, translate_names, translate_dims)
+        return await asyncio.get_running_loop().run_in_executor(pool, cube_responses_to_covjson, responses, collection_metadata, translate_names, translate_dims, parameter_order)
     except BrokenProcessPool as exc:
         if _conversion_pool is pool:
             _conversion_pool = None

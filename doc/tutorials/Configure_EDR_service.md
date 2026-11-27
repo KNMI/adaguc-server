@@ -225,6 +225,29 @@ rotated coordinates of the grid. Each request starts with:
 - **`resolution-x=9&resolution-y=9`:** in x, 18 cells / 9 gives every 2nd cell and 9 positions. In y, 19 cells / 9
   is 2.1, rounded up to every 3rd cell, which gives 6 positions instead of 9.
 
+### Limit on the size of a cube
+
+A cube query of a large area, many time steps and many levels can ask for more values than a server should read
+and return in one request. Set the environment variable `ADAGUC_EDR_CUBE_MAX_CELLS` to the largest number of values
+that a cube query returns for one parameter: the number of positions in x times the number in y, for every time
+step, level and other dimension value. With `ADAGUC_EDR_CUBE_MAX_CELLS=1000000`, a cube of 500 x 400 positions
+returns up to 5 time steps of one level, or one time step of 5 levels, of each parameter.
+
+A cube with more values returns HTTP 413, as
+[OGC API EDR](https://docs.ogc.org/is/19-086r6/19-086r6.html#http-status-codes) describes, with a message that tells
+how many values were asked for and what the limit is:
+
+```json
+{
+  "code": "413",
+  "description": "The cube of parameter my_temperature has 4000000 values: 500 x 400 positions for 20 time steps, levels or other dimension values. That is more than the maximum of 1000000 values for a parameter of a cube query. Ask for a smaller bbox, for fewer time steps or levels, or for fewer positions with resolution-x and resolution-y."
+}
+```
+
+The limit is for each parameter of the query, not for all parameters together, and it is checked before any data
+is read. Without the variable there is no limit other than 20000 positions in x and in y, and the `maxquerylimit`
+of the layer for the number of time steps and levels.
+
 ### Differences from OGC API EDR
 
 `resolution-x` and `resolution-y` follow these requirements of [OGC API EDR 1.2](https://docs.ogc.org/is/19-086r9/19-086r9.html), with the differences below:
@@ -446,13 +469,14 @@ chunks of 60 x 60 cells with all 90 levels. One location, all 90 levels:
 | Query | 1 time step, 1 parameter | 22 time steps, 1 parameter | 22 time steps, 5 parameters |
 |---|---|---|---|
 | position | 0.07 s | 0.2 s | 0.45 s |
-| cube, EPSG:4326 or `crs=native` | 0.07 s | 0.3 s | 0.6 s |
+| cube, EPSG:4326 or `crs=native` | 0.07 s | 0.27 s | 0.7 s |
 | cube before, reading the whole grid | 17 s | | |
 
-A cube query reads its parameters at the same time: it sends a request to adaguc-server for each parameter, and up to
-`ADAGUC_NUMPARALLELPROCESSES` minus one of those run together (3 with the default of 4), so that one is left for
-other requests. The parameters are returned in the order in which they were asked for. A position query reads all its
-parameters in one request.
+A cube query asks adaguc-server for its parameters together, in one request, when they have the same grid, time
+steps, levels and other dimensions: the files of a model, which hold all its parameters, are then opened once and
+not again for every parameter. Parameters that differ in those are asked for one after the other, as are the
+parameters of a layer with more than one variable (like wind components) and layers of the same variable (like the
+wind speed in two units). The parameters are returned in the order in which they were asked for.
 
 A cube of a larger area of such files still reads many chunks for every level. Set `ADAGUC_CHUNK_CACHE_MB` then, see
 [EnvironmentVariablesAndExitCodes.md](../EnvironmentVariablesAndExitCodes.md): without it a chunk that holds more

@@ -1,6 +1,7 @@
 #ifndef CNetCDFDataWriter_H
 #define CNetCDFDataWriter_H
 
+#include <vector>
 #include <map>
 #include <string>
 #include "CGenericDataWarper.h"
@@ -21,6 +22,10 @@ private:
     int extent[4];
   };
   std::map<CDataSource *, ExtentOfFile> extentOfPreviousStep;
+
+  // The values of each dimension of the file, other than x and y: see addDimensionsOf
+  std::map<std::string, std::vector<std::string>> valuesOfDimension;
+  int addDimensionsOf(CDataSource *dataSource);
 
   class Settings {
   public:

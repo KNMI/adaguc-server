@@ -2518,13 +2518,22 @@ int CRequest::handleGetCoverageRequest(CDataSource *firstDataSource) {
       throw(__LINE__);
     }
 
-    for (int k = 0; k < firstDataSource->getNumTimeSteps(); k++) {
+    // A step is one value of every dimension: a time and a level, for example. The coverages of a request can have other numbers
+    // of steps, like one with levels and one without: each is written for its own steps.
+    int numberOfSteps = 0;
+    for (auto dataSource: dataSources) {
+      numberOfSteps = std::max(numberOfSteps, dataSource->getNumTimeSteps());
+    }
+    for (int k = 0; k < numberOfSteps; k++) {
+      std::vector<CDataSource *> dataSourcesOfStep;
       for (auto dataSource: dataSources) {
+        if (k >= dataSource->getNumTimeSteps()) continue;
         dataSource->setTimeStep(k);
+        dataSourcesOfStep.push_back(dataSource);
       }
 
       try {
-        status = wcsWriter->addData(dataSources);
+        status = wcsWriter->addData(dataSourcesOfStep);
       } catch (int e) {
         CDBError("Exception code %d", e);
         throw(__LINE__);
