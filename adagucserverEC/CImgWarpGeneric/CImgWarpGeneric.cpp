@@ -116,11 +116,16 @@ void warpImageBilinearFunction(int x, int y, T val, GDWState &warperState, GDWDr
     }
   }
 
-  float dx = warperState.sourceTileDx;
-  float dy = warperState.sourceTileDy;
-  float gx1 = (1 - dx) * values[0][0] + dx * values[1][0];
-  float gx2 = (1 - dx) * values[0][1] + dx * values[1][1];
-  float bilValue = (1 - dy) * gx1 + dy * gx2;
+  // Between two values a and b: a + t * (b - a), which is exactly a when a and b are the same. With (1 - t) * a + t * b it is a
+  // with a rounding error, a little above a for one pixel and a little below it for the next. On a flat part of the data that is
+  // exactly a contour level, like the air pressure at a model level high in the atmosphere, that gave small dashes and loops of
+  // that contour line all over the flat part.
+  const double dx = warperState.sourceTileDx;
+  const double dy = warperState.sourceTileDy;
+  const double v00 = values[0][0], v10 = values[1][0], v01 = values[0][1], v11 = values[1][1];
+  const double gx1 = v00 + dx * (v10 - v00);
+  const double gx2 = v01 + dx * (v11 - v01);
+  float bilValue = gx1 + dy * (gx2 - gx1);
   writeDestinationPixel(x, y, bilValue, warperState, settings, memo);
 };
 

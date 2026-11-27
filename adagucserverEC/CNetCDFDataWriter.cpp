@@ -20,6 +20,10 @@
 #include "Types/GeoParameters.h"
 #include "CCDFNetCDFIO.h"
 #include "CTime.h"
+#include <algorithm>
+#include "utils/projectionUtils.h"
+#include "utils/sourceExtentToRead.h"
+#include <vector>
 
 static const bool CNetCDFDataWriter_DEBUG = false;
 
@@ -483,14 +487,15 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
     destVar->setType(sourceVar->getType());
     size_t varSize = 1;
     for (size_t i = 0; i < sourceVar->dimensionlinks.size(); i++) {
-      CDF::Dimension *d = destCDFObject->getDimensionNE(sourceVar->dimensionlinks[i]->name.c_str());
-      if (d == NULL) {
-        if (i == (sourceVar->dimensionlinks.size() - 1) - 0) {
-          d = projectionDimX;
-        }
-        if (i == (sourceVar->dimensionlinks.size() - 1) - 1) {
-          d = projectionDimY;
-        }
+      // The last two dimensions are y and x, in that order: that is how addData writes every step, also when the source file
+      // stores x before y (dataSource->swapXYDimensions) or names them differently, like lat and lon.
+      CDF::Dimension *d = NULL;
+      if (i == (sourceVar->dimensionlinks.size() - 1) - 0) {
+        d = projectionDimX;
+      } else if (i == (sourceVar->dimensionlinks.size() - 1) - 1) {
+        d = projectionDimY;
+      } else {
+        d = destCDFObject->getDimensionNE(sourceVar->dimensionlinks[i]->name.c_str());
       }
       if (d == NULL) {
         CDBError("Unable to add dimension nr %lu, name[%s]", i, sourceVar->dimensionlinks[i]->name.c_str());
@@ -510,12 +515,32 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
 
       varSize *= d->getSize();
     }
-    if (dataSource->swapXYDimensions) {
-      std::swap(destVar->dimensionlinks[0], destVar->dimensionlinks[1]);
+
+    // addData places the data of every step in the order of the required dimensions (see dataStepIndex), the first one outermost.
+    // The variable must have its dimensions in that same order, whatever their order in the source file: otherwise the values of a
+    // request for more than one time step and more than one level are at the wrong time and level. The last two are y and x.
+    if (destVar->dimensionlinks.size() > 2) {
+      auto placeInRequiredDims = [this](const CDF::Dimension *dimension) {
+        for (size_t d = 0; d < baseDataSource->requiredDims.size(); d++) {
+          if (baseDataSource->requiredDims[d].netCDFDimName == dimension->name) return (int)d;
+        }
+        return -1;
+      };
+      std::stable_sort(destVar->dimensionlinks.begin(), destVar->dimensionlinks.end() - 2,
+                       [&placeInRequiredDims](const CDF::Dimension *a, const CDF::Dimension *b) { return placeInRequiredDims(a) < placeInRequiredDims(b); });
     }
 
     if (CNetCDFDataWriter_DEBUG) {
       CDBDebug("Allocating %lu elements for variable %s", varSize / (projectionDimX->getSize() * projectionDimY->getSize()), destVar->name.c_str());
+    }
+
+    // A request can limit the number of cells of the coverage (MAXCELLS), counted over all time steps, levels and other dimension
+    // values. Checked here, before any data is read. The EDR service reads the numbers of this message: keep its wording.
+    if (srvParam->wcsMaxCells > 0 && varSize > srvParam->wcsMaxCells) {
+      size_t cellsPerStep = projectionDimX->getSize() * projectionDimY->getSize();
+      CDBError("The coverage has %lu cells (%lu x %lu cells for %lu time steps, levels or other dimension values), which is more than the maximum of %lu cells", varSize,
+               projectionDimX->getSize(), projectionDimY->getSize(), cellsPerStep > 0 ? varSize / cellsPerStep : 0, srvParam->wcsMaxCells);
+      return 1;
     }
 
     if (CDF::allocateData(destVar->getType(), &destVar->data, varSize) != 0) {
@@ -592,7 +617,14 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
     if (verbose) {
       CDBDebug("Reading file %s", dataSource->getFileName().c_str());
     }
-    status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_HEADER);
+    // A step in the same file as the previous one, like the next level, has the same grid and needs the same part of it. That part
+    // is read at once: opening the header first, to find the part again, takes most of the time of a request for a few cells of
+    // many levels.
+    auto previousStep = extentOfPreviousStep.find(dataSource);
+    const bool samePartAsPreviousStep = previousStep != extentOfPreviousStep.end() && previousStep->second.fileName == dataSource->getFileName();
+    if (!samePartAsPreviousStep) {
+      status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_HEADER);
+    }
 
     CImageWarper warper;
     dataSource->srvParams = this->srvParam;
@@ -609,7 +641,11 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
     }
     GeoParameters sourceGeo;
 
+    // Where the world repeats in the destination grid, see getWorldShifts
+    std::vector<double> worldShifts = getWorldShifts(srvParamGridProj4Params, srvParam->geoParams.bbox, warper);
     bool usePixelExtent = false;
+    bool readsSourceExtent = false; // Only a part of the source grid is read, see findSourceExtentToRead
+    AxesOfExtent axesOfExtent;
     bool optimizeExtentForTiles = false;
     if (dataSource->cfgLayer->TileSettings.size() == 1 && !dataSource->cfgLayer->TileSettings[0].attr.optimizeextent.empty()) {
       if (dataSource->cfgLayer->TileSettings[0].attr.optimizeextent == "true") {
@@ -617,7 +653,8 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       }
     }
 
-    if (optimizeExtentForTiles) {
+    // Not for a grid that is put in the order of -180 to 180 after it is read: see findSourceExtentToRead
+    if (optimizeExtentForTiles && dataSource->useLonTransformation == -1) {
       usePixelExtent = true;
     }
 
@@ -645,24 +682,37 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       if (verbose) {
         CDBDebug("Opening extent [%d, %d, %d, %d]", PXExtentBasedOnSource[0], PXExtentBasedOnSource[1], PXExtentBasedOnSource[2], PXExtentBasedOnSource[3]);
       }
+      axesOfExtent.dataSource = dataSource;
       status = reader.openExtent(dataSource, CNETCDFREADER_MODE_OPEN_EXTENT, PXExtentBasedOnSource);
 
-      /* Check if there is any data in the found grid */
-      if (dataSource->statistics == NULL) {
-        dataSource->statistics = new Statistics();
-        dataSource->statistics->calculate(dataSource);
-      }
-      if (dataSource->statistics != NULL) {
-        if (verbose) {
-          CDBDebug("min %f, max %f samples %lu", dataSource->statistics->min, dataSource->statistics->max, dataSource->statistics->getNumSamples());
-        }
-        if (dataSource->statistics->getNumSamples() == 0) return 1;
-      }
-    } else {
+      /* Check if there is any data in the found grid. The statistics are of this part of the grid only, so they are not kept in the
+         data source: that also holds them for the whole grid, and copies of a data source, as tile creation makes, share its pointer. */
+      Statistics extentStatistics;
+      extentStatistics.calculate(dataSource);
       if (verbose) {
-        CDBDebug("Reading datafield");
+        CDBDebug("min %f, max %f samples %lu", extentStatistics.min, extentStatistics.max, extentStatistics.getNumSamples());
       }
-      status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_ALL);
+      if (extentStatistics.getNumSamples() == 0) return 1;
+    } else {
+      int sourceExtent[4];
+      if (samePartAsPreviousStep) {
+        std::copy(previousStep->second.extent, previousStep->second.extent + 4, sourceExtent);
+        readsSourceExtent = true;
+      } else {
+        readsSourceExtent = findSourceExtentToRead(dataSource, this->srvParam->geoParams, &warper, !worldShifts.empty(), 0, sourceExtent);
+      }
+      if (verbose) {
+        CDBDebug("Reading datafield%s", readsSourceExtent ? " for the extent that is needed" : "");
+      }
+      if (readsSourceExtent) {
+        ExtentOfFile &extentOfFile = extentOfPreviousStep[dataSource];
+        extentOfFile.fileName = dataSource->getFileName();
+        std::copy(sourceExtent, sourceExtent + 4, extentOfFile.extent);
+        axesOfExtent.dataSource = dataSource;
+        status = reader.openExtent(dataSource, CNETCDFREADER_MODE_OPEN_EXTENT, sourceExtent);
+      } else {
+        status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_ALL);
+      }
     }
     sourceGeo.width = dataSource->dWidth;
     sourceGeo.height = dataSource->dHeight;
@@ -931,12 +981,24 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       if (drawFunctionMode == CNetCDFDataWriter_NEAREST) {
         GDWArgs args = {.warper = &warper, .sourceData = sourceData, .sourceGeoParams = sourceGeo, .destGeoParams = srvParam->geoParams};
         auto dataType = variable->getType();
-
+        auto renderNearest = [&settings, dataType](GenericDataWarper &dataWarper, GDWArgs &renderArgs) {
 #define RENDER(CDFTYPE, CPPTYPE)                                                                                                                                                                       \
   if (dataType == CDFTYPE)                                                                                                                                                                             \
-    genericDataWarper->render<CPPTYPE>(args, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_nearest<CPPTYPE>(x, y, val, warperState, settings); });
-        ENUMERATE_OVER_CDFTYPES(RENDER)
+    dataWarper.render<CPPTYPE>(renderArgs, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_nearest<CPPTYPE>(x, y, val, warperState, settings); });
+          ENUMERATE_OVER_CDFTYPES(RENDER)
 #undef RENDER
+        };
+        renderNearest(*genericDataWarper, args);
+
+        // Beyond 180 degrees east or west the world repeats: draw the source grid there too, with the destination grid shifted by
+        // the width of the world. Each shift has its own warper: the projection grid that a warper keeps is that of one destination grid.
+        for (double shift : worldShifts) {
+          GDWArgs shiftedArgs = args;
+          shiftedArgs.destGeoParams.bbox.left += shift;
+          shiftedArgs.destGeoParams.bbox.right += shift;
+          GenericDataWarper shiftedDataWarper;
+          renderNearest(shiftedDataWarper, shiftedArgs);
+        }
       }
 
       if (drawFunctionMode == CNetCDFDataWriter_AVG_RGB) {

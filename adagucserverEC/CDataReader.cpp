@@ -1379,9 +1379,10 @@ CDataReader::DimensionType CDataReader::getDimensionType(CDFObject *, CDF::Varia
 
   std::string standardName = "";
 
-  try {
-    standardName = variable->getAttributeThrows("standard_name")->toString();
-  } catch (int e) {
+  // Without exceptions: this runs for every dimension each time a file is opened, which is for every time step and level
+  CDF::Attribute *standardNameAttribute = variable->getAttributeNE("standard_name");
+  if (standardNameAttribute != nullptr) {
+    standardName = standardNameAttribute->toString();
   }
 
   if (standardName.length() == 0) {
@@ -1398,9 +1399,9 @@ CDataReader::DimensionType CDataReader::getDimensionType(CDFObject *, CDF::Varia
 
   // If no standard_name matches, try to determine dimension type on _CoordinateAxisType attribute, CDM standard
   std::string coordinateAxisType = "";
-  try {
-    coordinateAxisType = variable->getAttributeThrows("_CoordinateAxisType")->toString();
-  } catch (int e) {
+  CDF::Attribute *coordinateAxisTypeAttribute = variable->getAttributeNE("_CoordinateAxisType");
+  if (coordinateAxisTypeAttribute != nullptr) {
+    coordinateAxisType = coordinateAxisTypeAttribute->toString();
   }
   coordinateAxisType = CT::toLowerCase(coordinateAxisType);
   if (coordinateAxisType == "ensemble") return dtype_member;
@@ -1410,10 +1411,8 @@ CDataReader::DimensionType CDataReader::getDimensionType(CDFObject *, CDF::Varia
   if (coordinateAxisType == "runtime") return dtype_reference_time;
 
   // Try to find elevation dimension based on positive attribute existence (CF)
-  try {
-    variable->getAttributeThrows("positive");
+  if (variable->getAttributeNE("positive") != nullptr) {
     return dtype_elevation;
-  } catch (int e) {
   }
 
   return dtype_normal;

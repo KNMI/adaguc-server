@@ -18,6 +18,7 @@ from concurrent.futures.process import BrokenProcessPool
 import time
 from typing_extensions import Annotated
 
+from adaguc.CGIRunner import ADAGUC_NUMPARALLELPROCESSES
 from covjson_pydantic.coverage import Coverage, CoverageCollection
 from fastapi import Query, Request, APIRouter, Response
 
@@ -156,10 +157,10 @@ async def get_coll_inst_cube(
     translate_names = get_translate_names(metadata[collection_name])
     translate_dims = get_translate_dims(metadata[collection_name])
 
-    responses: list[tuple[str, bytes]] = []
     datetime_arg = datetime_par
     if datetime_par is None:
         datetime_arg = "*"
+    urlrequests = []
     for parameter_name in parameter_names:
         vertical_dim = get_vertical_query(metadata, collection_name, parameter_name, z_par)
 
@@ -183,13 +184,15 @@ async def get_coll_inst_cube(
             query.update(width=positions_x, height=positions_y)
         elif resolution_x is not None and resolution_y is not None:
             query.update(get_cellsize_query(bbox, resolution_x, resolution_y))
-        urlrequest = encode_native_query(query, [*custom_dims, vertical_dim])
+        urlrequests.append(encode_native_query(query, [*custom_dims, vertical_dim]))
 
-        start = time.time()
-        status, wcs_response, headers = await call_adaguc(url=urlrequest)
+    # The parameters are read at the same time, and returned in the order in which they were asked for
+    results = await get_coverages(urlrequests)
+
+    responses: list[tuple[str, bytes]] = []
+    status = 0
+    for parameter_name, (status, wcs_response, headers) in zip(parameter_names, results):
         propagate_data_headers(response, headers)
-
-        logger.info("status: %d [%f]", status, time.time() - start)
         if status != 0:
             continue
         responses.append((parameter_name, wcs_response))
@@ -204,6 +207,33 @@ async def get_coll_inst_cube(
     if body is None:
         raise exc_failed_call(f"cube call failed for parameters {','.join(parameter_names)} [{status}]")
     return CovJSONResponse(body, headers=response.headers)
+
+
+def get_parallel_parameters() -> int:
+    """
+    The number of parameters of one cube request that are read at the same time. Each is a WCS request to adaguc-server,
+    of which ADAGUC_NUMPARALLELPROCESSES run at the same time for all requests together. One of those is left for other
+    requests: a cube with many parameters of many time steps does not keep all of them busy.
+    """
+    return max(1, ADAGUC_NUMPARALLELPROCESSES - 1)
+
+
+async def get_coverages(urlrequests: list[bytes]) -> list[tuple]:
+    """
+    The (status, body, headers) of a WCS request for each url, in the order of the urls. The requests run at the same
+    time, at most get_parallel_parameters() of them: a cube takes about as long as its slowest parameters, not as long
+    as all of them one after the other.
+    """
+    limit = asyncio.Semaphore(get_parallel_parameters())
+
+    async def get_coverage(urlrequest: bytes) -> tuple:
+        async with limit:
+            start = time.time()
+            status, wcs_response, headers = await call_adaguc(url=urlrequest)
+            logger.info("status: %d [%f]", status, time.time() - start)
+            return status, wcs_response, headers
+
+    return await asyncio.gather(*(get_coverage(urlrequest) for urlrequest in urlrequests))
 
 
 # Converting a large cube to CoverageJSON is Python work of seconds that holds the GIL: on the event loop, or on a thread of

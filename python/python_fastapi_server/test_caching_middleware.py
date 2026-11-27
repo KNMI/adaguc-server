@@ -114,7 +114,7 @@ def fixture_fake_redis():
 
 
 COVJSON = json.dumps({"type": "Coverage", "ranges": {"ta": {"values": [12.5] * 100}}}).encode("utf-8")
-COVJSON_HEADERS = {"content-type": "application/prs.coverage+json"}
+COVJSON_HEADERS = {"content-type": "application/vnd.cov+json"}
 
 
 def test_covjson_is_cached_compressed(fake_redis):

@@ -997,6 +997,18 @@ int CRequest::process_querystring() {
         dFound_Height = 1;
         srvParam->dFound_WidthOrHeight = true;
       }
+      // MAXCELLS: the largest number of cells of a WCS coverage, see CServerParams::wcsMaxCells. The EDR service sends it with the
+      // requests of a cube query, for its limit on the size of a cube.
+      if (uriKeyUpperCase == "MAXCELLS") {
+        char *end = nullptr;
+        long long maxCells = strtoll(uriValue.c_str(), &end, 10);
+        if (uriValue.empty() || *end != 0 || maxCells < 1) {
+          CDBError("ADAGUC Server: Parameter MAXCELLS should be a whole number of at least 1");
+          dErrorOccured = 1;
+        } else {
+          srvParam->wcsMaxCells = (size_t)maxCells;
+        }
+      }
       // RESX Parameters
       if (uriKeyUpperCase == "RESX") {
         srvParam->dfResX = atof(uriValue.c_str());

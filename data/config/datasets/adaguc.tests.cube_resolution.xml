@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Configuration>
+  <!--
+    The grid of the EDR cube figures in doc/tutorials/Configure_EDR_service.md: a rotated pole grid of 20 x 14 cells of
+    0.1 rotated degrees. Every cell holds row * 100 + column of its cell in the grid, see
+    data/datasets/cube_resolution/create_cube_resolution.py
+  -->
+  <Layer type="database">
+    <Group collection="grid"/>
+    <Name>cell</Name>
+    <Title>Cell number on a rotated pole grid of 20 x 14 cells</Title>
+    <FilePath>{ADAGUC_PATH}/data/datasets/cube_resolution/cube_resolution.nc</FilePath>
+    <Variable>cell</Variable>
+    <Styles>auto</Styles>
+    <Dimension name="time" units="ISO8601">time</Dimension>
+  </Layer>
+</Configuration>

@@ -4,12 +4,14 @@ Convert a netcdf dataset to coverage json
 
 from __future__ import annotations
 import logging
+import math
 from datetime import timezone
-from typing import Any, List
+from typing import Any, List, NamedTuple
 from functools import lru_cache
 
 import netCDF4
 import numpy as np
+import orjson
 from numpy.typing import ArrayLike
 from numpy import ma
 from covjson_pydantic.coverage import Coverage
@@ -18,14 +20,12 @@ from covjson_pydantic.domain import Domain
 from covjson_pydantic.domain import DomainType
 from covjson_pydantic.domain import ValuesAxis
 from covjson_pydantic.ndarray import NdArrayFloat
-from covjson_pydantic.ndarray import TiledNdArrayFloat
 from covjson_pydantic.observed_property import ObservedProperty
 from covjson_pydantic.parameter import Parameter
 from covjson_pydantic.reference_system import ReferenceSystem
 from covjson_pydantic.reference_system import ReferenceSystemConnectionObject
 from covjson_pydantic.unit import Symbol
 from covjson_pydantic.unit import Unit
-from pydantic import AnyUrl
 from pydantic import AwareDatetime
 from pydantic import BaseModel
 
@@ -148,21 +148,34 @@ def netcdf_coordinate_axis(ncvar: netCDF4.Variable, dimname: str) -> ValuesAxis[
     return ValuesAxis[float](values=round_to_data_precision(ncvar[:].data).tolist())
 
 
-def netcdf_coverage_referencing(dataset: netCDF4.Dataset) -> list[ReferenceSystemConnectionObject]:
-    """Build spatial and temporal references, defaulting to latitude/longitude."""
+def netcdf_coverage_referencing(
+    dataset: netCDF4.Dataset, has_time: bool = True, vertical_name: str | None = None
+) -> list[ReferenceSystemConnectionObject]:
+    """
+    Build the references of the axes of a coverage: x and y (defaulting to latitude/longitude), t when it has a time axis,
+    and z when it has a vertical axis. CoverageJSON requires a reference system for each of these axes. The vertical
+    reference system is described by the name of the vertical dimension, as there is no id for it.
+    """
     info = georeferenceinfos[0]
     if "crs" in dataset.variables:
         info = get_proj_info_from_proj_string(dataset.variables["crs"].proj4_params)
-    return [
+    referencing = [
         ReferenceSystemConnectionObject(
             system=ReferenceSystem(type=info.crstype, id=info.crsid),
             coordinates=info.axes,
-        ),
-        ReferenceSystemConnectionObject(
-            system=ReferenceSystem(type="TemporalRS", calendar="Gregorian"),
-            coordinates=["t"],
-        ),
+        )
     ]
+    if has_time:
+        referencing.append(
+            ReferenceSystemConnectionObject(system=ReferenceSystem(type="TemporalRS", calendar="Gregorian"), coordinates=["t"])
+        )
+    if vertical_name is not None:
+        referencing.append(
+            ReferenceSystemConnectionObject(
+                system=ReferenceSystem(type="VerticalCRS", description={"en": vertical_name}), coordinates=["z"]
+            )
+        )
+    return referencing
 
 
 # Significant digits that values are written with. A 32 bit float is told apart from every other by 9 digits, and
@@ -210,6 +223,69 @@ def round_significant(values: np.ndarray, digits: int) -> np.ndarray:
     return rounded
 
 
+# Values are rounded in blocks of this size: the arrays that the rounding of a block needs then fit in the cache of the
+# processor, which makes rounding millions of values more than twice as fast as with arrays of all values at once.
+ROUNDING_BLOCK_SIZE = 1 << 15
+
+
+def round_block(doubles: np.ndarray, digits: tuple[int, ...], same_as: np.ndarray | None) -> np.ndarray | None:
+    """
+    A block of 64 bit floats rounded to significant digits, like round_significant, but with the work that all `digits`
+    share done once and without making selections of the values. With more than one number of digits, every value gets
+    the first number of digits with which it is still the same 32 bit float as in `same_as`.
+
+    Returns None for a block with values that need a power of ten that is not exact (see round_significant): those are
+    rare, and are left to the slower rounding of round_to_data_precision_per_value.
+    """
+    special = ~np.isfinite(doubles)
+    magnitude = np.abs(doubles)
+    # Zero has no decimal exponent, and stays zero with any: give it, and NaN and infinite, the exponent of 1
+    without_exponent = special | (magnitude == 0)
+    if without_exponent.any():
+        magnitude[without_exponent] = 1.0
+    exponent = np.floor(np.log10(magnitude)).astype(np.intp)
+    largest = len(EXACT_POWERS_OF_TEN) - 1
+
+    rounded = None
+    more_digits = None  # the values that are not the same 32 bit float yet
+    for number_of_digits in digits:
+        power = number_of_digits - 1 - exponent
+        lowest, highest = int(power.min()), int(power.max())
+        if lowest < -largest or highest > largest:
+            return None
+        if lowest >= 0:
+            # Up to a whole number and back: 3.8000000000000003 * 10^11 = 380000000000, / 10^11 = 3.8
+            scale = EXACT_POWERS_OF_TEN[power]
+            candidates = np.multiply(doubles, scale)
+            np.rint(candidates, out=candidates)
+            np.divide(candidates, scale, out=candidates)
+        elif highest < 0:
+            # Values with more than `digits` digits before the decimal point, down to a whole number and back
+            scale = EXACT_POWERS_OF_TEN[-power]
+            candidates = np.divide(doubles, scale)
+            np.rint(candidates, out=candidates)
+            np.multiply(candidates, scale, out=candidates)
+        else:
+            scale = EXACT_POWERS_OF_TEN[np.abs(power)]
+            candidates = np.where(power >= 0, np.rint(doubles * scale) / scale, np.rint(doubles / scale) * scale)
+        if rounded is None:
+            rounded = candidates
+        else:
+            np.copyto(rounded, candidates, where=more_digits)
+        if same_as is None:
+            break
+        differs = candidates.astype(np.float32) != same_as
+        more_digits = differs if more_digits is None else more_digits & differs
+        if without_exponent.any():
+            more_digits &= ~special
+        if not more_digits.any():
+            break
+    if special.any():
+        # NaN and infinite are returned as they are
+        np.copyto(rounded, doubles, where=special)
+    return rounded
+
+
 def round_to_data_precision(values: np.ndarray) -> np.ndarray:
     """
     Values as 64 bit floats that are written in JSON with as many digits as the data has, instead of with the noise of
@@ -225,6 +301,32 @@ def round_to_data_precision(values: np.ndarray) -> np.ndarray:
     FLOAT64_EXACT_WHOLE_NUMBERS_BELOW.
 
     Integers are returned as they are. Values that are not finite are left for the caller.
+    """
+    if not np.issubdtype(values.dtype, np.floating):
+        return values
+    is_float32 = values.dtype.itemsize <= 4
+    flat = np.ascontiguousarray(values).reshape(-1)
+    rounded = np.empty(flat.size, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        for start in range(0, flat.size, ROUNDING_BLOCK_SIZE):
+            block = flat[start : start + ROUNDING_BLOCK_SIZE]
+            doubles = block.astype(np.float64)
+            if is_float32:
+                result = round_block(doubles, FLOAT32_SIGNIFICANT_DIGITS, block)
+            else:
+                result = round_block(doubles, (FLOAT64_SIGNIFICANT_DIGITS,), None)
+                if result is not None:
+                    # Whole numbers are exact, and are not rounded
+                    whole = (np.abs(doubles) < FLOAT64_EXACT_WHOLE_NUMBERS_BELOW) & (doubles == np.floor(doubles))
+                    np.copyto(result, doubles, where=whole)
+            rounded[start : start + ROUNDING_BLOCK_SIZE] = round_to_data_precision_per_value(block) if result is None else result
+    return rounded.reshape(values.shape)
+
+
+def round_to_data_precision_per_value(values: np.ndarray) -> np.ndarray:
+    """
+    round_to_data_precision for any floating point values, also those that need a power of ten that is not exact. It makes
+    a selection of the values for every step, which is slower. round_to_data_precision gives the same values.
     """
     if not np.issubdtype(values.dtype, np.floating):
         return values
@@ -247,28 +349,83 @@ def round_to_data_precision(values: np.ndarray) -> np.ndarray:
     return rounded
 
 
-def coverage_values(values: ArrayLike) -> list[float | None]:
+# The order of the axes of a range: t, z, y, x, as CoverageJSON recommends. x is always the last axis and y the one before
+# it; an axis with another name comes before y.
+AXES_BEFORE_OTHERS = ("t", "z")
+LAST_AXES = ("y", "x")
+
+
+def coverage_axis_order(axisnames: list[str]) -> list[int]:
+    """The indices of the axes in the order t, z, other axes, y, x: x is always last and y second to last."""
+
+    def position(axis: int) -> int:
+        name = axisnames[axis]
+        if name in AXES_BEFORE_OTHERS:
+            return AXES_BEFORE_OTHERS.index(name)
+        if name in LAST_AXES:
+            return len(AXES_BEFORE_OTHERS) + 1 + LAST_AXES.index(name)
+        return len(AXES_BEFORE_OTHERS)
+
+    return sorted(range(len(axisnames)), key=position)
+
+
+def range_values(values: ArrayLike) -> np.ndarray:
     """
-    Flatten in C order, replacing masked or non-finite values with None. The values are rounded to the precision of
-    the data, see round_to_data_precision.
+    The values of a range as a flat array in C order, for orjson to write: it writes an array of numbers straight to
+    JSON text, without making a Python number of each. NaN and infinite values are written as null, so masked values
+    are NaN in this array.
+
+    32 bit floats stay as they are: orjson writes each with the fewest digits that give the same 32 bit float, like 3.8
+    for 3.799999952316284. Other floats are rounded to the precision of the data first (see round_to_data_precision),
+    and whole numbers become floats, as the range is an NdArray of floats.
     """
     flat = ma.asarray(values).ravel(order="C")
+    data = flat.data
+    if data.dtype == np.float32:
+        array = data
+    elif np.issubdtype(data.dtype, np.floating) and data.dtype.itemsize < 4:
+        array = data.astype(np.float32)
+    elif np.issubdtype(data.dtype, np.floating):
+        array = round_to_data_precision(data)
+    else:
+        array = data.astype(np.float64)
+    if ma.is_masked(flat):
+        if array is data:
+            array = array.copy()  # not the array of the caller
+        array[ma.getmaskarray(flat)] = np.nan
+    # orjson needs a contiguous array in the byte order of this computer
+    return np.ascontiguousarray(array, dtype=array.dtype.newbyteorder("="))
 
-    # Find invalid/masked values
-    missing = ~np.isfinite(flat.data) | ma.getmask(flat)
-    missing_count = np.count_nonzero(missing)
 
-    # All invalid/missing values, shortcut to return all None.
-    if missing_count == flat.size:
-        return [None] * flat.size
+def values_json(values: np.ndarray) -> bytes:
+    """The JSON text of an array of range_values: a list of numbers and nulls"""
+    return orjson.dumps(values, option=orjson.OPT_SERIALIZE_NUMPY)
 
-    data = round_to_data_precision(flat.data)
 
-    # All values are valid, shortcut to immediately return data
-    if missing_count == 0:
-        return data.tolist()
+def coverage_range(axisnames: list[str], shape: list[int], number_of_values: int) -> NdArrayFloat:
+    """
+    The NdArray of floats of a cube coverage, without its values: those are kept as an array next to the coverage, see
+    CubeCoverage. It is made without the validation of NdArray, which needs the values; what that checks is checked here.
+    """
+    if len(axisnames) != len(shape) or number_of_values != math.prod(shape):
+        raise ValueError(f"A range of {number_of_values} values does not have the axes {axisnames} of the shape {shape}")
+    return NdArrayFloat.model_construct(axisNames=axisnames, shape=shape, values=[])
 
-    return ma.array(data, mask=missing, copy=False).tolist()
+
+class CubeCoverage(NamedTuple):
+    """
+    A coverage of a cube, with one range. The values of that range are not in the coverage: they are this array (see
+    range_values), which cube_coverages_json writes to JSON without making a list of Python numbers of it.
+    """
+
+    coverage: Coverage
+    range_name: str
+    values: np.ndarray
+
+    def with_values(self) -> Coverage:
+        """The coverage with the values in its range as a list, None for missing values: the numbers that the JSON has"""
+        array = self.coverage.ranges[self.range_name].model_copy(update={"values": orjson.loads(values_json(self.values))})
+        return self.coverage.model_copy(update={"ranges": {self.range_name: array}})
 
 
 def netcdf_to_covjson(
@@ -276,48 +433,64 @@ def netcdf_to_covjson(
     netcdfdataset: netCDF4.Dataset,
     translate_names: dict[str, str],
     translate_dims: dict[str, str],
+    requested_parameter: str | None = None,
 ) -> list[Coverage]:
-    """Converts a netcdf dataset to a CoverageJson object
+    """
+    Converts a netcdf dataset to CoverageJSON objects, see netcdf_to_cube_coverages. The values of the ranges are lists
+    in these objects, which takes time and memory for a large cube: cube_responses_to_covjson does not make them.
+    """
+    cube_coverages = netcdf_to_cube_coverages(metadata, netcdfdataset, translate_names, translate_dims, requested_parameter)
+    return [cube_coverage.with_values() for cube_coverage in cube_coverages]
 
-    2022-10-06: Currently this function only handles one variable in the netCDF
+
+def netcdf_to_cube_coverages(
+    metadata: dict[str, Any],
+    netcdfdataset: netCDF4.Dataset,
+    translate_names: dict[str, str],
+    translate_dims: dict[str, str],
+    requested_parameter: str | None = None,
+) -> list[CubeCoverage]:
+    """Converts a netcdf dataset to the coverages of a cube, each with the values of its range as an array
+
+    requested_parameter: the EDR parameter (layer) that the NetCDF was requested for. Its name is the name of the range
+    and of the parameter in the coverage. A layer with more than one variable, like wind components, gives a coverage for
+    each variable, named "<parameter>.<variable>" as in position queries. Without requested_parameter the name of the
+    layer is looked up in translate_names by the name of the variable, which cannot tell apart layers that share a
+    variable.
 
     Returns:
-        list[Coverage]: CoverageJSON objects for the variables and custom-dimension values
+        list[CubeCoverage]: a coverage for every variable and custom-dimension value
     """
-
-    axes: dict[str, ValuesAxis[AwareDatetime] | ValuesAxis[str] | ValuesAxis[float]] = {}
-    ranges: dict[str, NdArrayFloat | TiledNdArrayFloat | AnyUrl] = {}
-    parameters: dict[str, Parameter] = {}
 
     # float ta(time, height, y, x) ;
     netcdfdimname_to_covdimname = {"x": "x", "y": "y", "time": "t"}
     netcdfdimname_to_covdimname.update(translate_dims)
     netcdfdimname_to_covdimname["time"] = "t"
 
-    # Loop through the variables in the NetCDF file
+    # The grid variables of the NetCDF file; the others are coordinates and the like
+    grid_variables = [name for name in netcdfdataset.variables if "grid_mapping" in netcdfdataset.variables[name].ncattrs()]
+
     coverages = []
-    referencing: list[ReferenceSystemConnectionObject] | None = None
-
-    for variablename in netcdfdataset.variables:
+    for variablename in grid_variables:
         variable = netcdfdataset.variables[variablename]
-        layer_name = translate_names.get(variablename, variablename)
+        if requested_parameter is None:
+            layer_name = range_name = translate_names.get(variablename, variablename)
+        else:
+            layer_name = requested_parameter
+            range_name = requested_parameter if len(grid_variables) == 1 else f"{requested_parameter}.{variablename}"
 
-        # Skip non-grid variables.
-        if "grid_mapping" not in variable.ncattrs():
-            continue
-
-        if referencing is None:
-            referencing = netcdf_coverage_referencing(netcdfdataset)
         layer_metadata = metadata[layer_name]
         layer_dimensions = layer_metadata.get("dims") or {}
         dimensions_by_cdf_name = {dim["cdfName"]: dim for dim in layer_dimensions.values()}
 
-        # Get the names of the variable
+        # The axes of this variable
+        axes: dict[str, ValuesAxis[AwareDatetime] | ValuesAxis[str] | ValuesAxis[float]] = {}
         axisnames = []
         shape = []
         custom_dim_values = []
         custom_dim_name = None
         custom_dim_axis = None
+        vertical_name = None
         for dim_index, dimname in enumerate(variable.dimensions):
             dimension_metadata = dimensions_by_cdf_name.get(dimname, {})
             is_spatial_or_time = dimname in ("x", "y", "time")
@@ -325,13 +498,15 @@ def netcdf_to_covjson(
                 continue
 
             ncvar = netcdfdataset.variables[dimname]
-            is_vertical = not is_spatial_or_time and dimension_metadata["type"] == "dimtype_vertical"
+            is_vertical = not is_spatial_or_time and dimension_metadata.get("type") == "dimtype_vertical"
             if ncvar.size >= 1 and not is_spatial_or_time and not is_vertical:
                 custom_dim_name = netcdfdimname_to_covdimname.get(dimname, dimname)
                 custom_dim_axis = dim_index
                 custom_dim_values = ncvar[:].tolist()
                 continue
 
+            if is_vertical:
+                vertical_name = dimension_metadata.get("serviceName", dimname)
             coverage_axis_name = "z" if is_vertical else netcdfdimname_to_covdimname.get(dimname, dimname)
             axisnames.append(coverage_axis_name)
             # Fill in the shape object for the NdArray
@@ -339,15 +514,26 @@ def netcdf_to_covjson(
 
             axes[coverage_axis_name] = netcdf_coordinate_axis(ncvar, dimname)
 
-        unit_of_measurement = variable.getncattr("unit") if "unit" in variable.ncattrs() else "unknown"
+        referencing = netcdf_coverage_referencing(netcdfdataset, has_time="t" in axes, vertical_name=vertical_name)
+
+        # The axes of the range in the order t, z, y, x, with x always last, whatever the order of the dimensions in the NetCDF
+        axis_order = coverage_axis_order(axisnames)
+        reorder = axis_order != list(range(len(axisnames)))
+        netcdf_shape = shape
+        axisnames = [axisnames[axis] for axis in axis_order]
+        shape = [shape[axis] for axis in axis_order]
+
+        # The NetCDF has the units of the values: those of the layer configuration, also after a unit conversion
+        unit_of_measurement = getattr(variable, "units", "") or "unknown"
         unit = Unit(symbol=Symbol(value=unit_of_measurement, type=SYMBOL_TYPE_URL))
         parameter_name = getattr(variable, "long_name", getattr(variable, "standard_name", variablename))
 
         if len(custom_dim_values) == 0:
             # Add the parameter
             layer = layer_metadata["layer"]
-            if "label" in layer or "long_name" in variable.ncattrs():
-                parameter_metadata = layer["variables"][0]
+            # The metadata of this variable; a layer with more variables, like wind components, has one for each
+            layer_variables = layer.get("variables") or [{}]
+            parameter_metadata = next((item for item in layer_variables if item.get("variableName") == variablename), layer_variables[0])
             if "label" in layer:
                 parameter_name = parameter_metadata["label"]
                 parameter_standard_name = parameter_metadata["standard_name"]
@@ -357,8 +543,11 @@ def netcdf_to_covjson(
                 parameter_standard_name = getattr(variable, "standard_name")
             else:
                 parameter_standard_name = variablename
+            if len(grid_variables) > 1 and "standard_name" in variable.ncattrs():
+                # A variable of a layer with more variables, like a wind component: its own standard name
+                parameter_standard_name = getattr(variable, "standard_name")
 
-            parameters[layer_name] = Parameter(
+            parameter = Parameter(
                 # TODO: KDP-1622 Fix the difference in the ObservedProperty between DescribeCoverage from the
                 #  Adaguc Config and the NetCDF values
                 id=parameter_name,
@@ -370,7 +559,7 @@ def netcdf_to_covjson(
                 unit=unit,
             )
         else:
-            parameters[layer_name] = Parameter(
+            parameter = Parameter(
                 # TODO: KDP-1622 Fix the difference in the ObservedProperty between DescribeCoverage from the
                 #  Adaguc Config and the NetCDF values
                 observedProperty=ObservedProperty(label={"en": parameter_name}),
@@ -390,9 +579,16 @@ def netcdf_to_covjson(
                 values = variable_values[tuple(selection)]
                 custom = {f"custom:{custom_dim_name}": custom_dim_value}
 
-            ranges[layer_name] = NdArrayFloat(axisNames=axisnames, shape=shape, values=coverage_values(values))
+            if reorder:
+                # Without the hidden dimensions and the custom dimension, which have one value here
+                values = ma.asarray(values).reshape(netcdf_shape).transpose(axis_order)
+            array = range_values(values)
+            ranges = {range_name: coverage_range(axisnames, shape, array.size)}
             domain = Domain(domainType=DomainType.grid, axes=axes, referencing=referencing, **custom)
-            coverages.append(Coverage(domain=domain, ranges=ranges, parameters=parameters))
+            # The domain, the parameter and the range are valid: the coverage is made of them as they are. Validating it
+            # would validate the range again, which has its values next to the coverage.
+            coverage = Coverage.model_construct(domain=domain, ranges=ranges, parameters={range_name: parameter})
+            coverages.append(CubeCoverage(coverage, range_name, array))
 
     return coverages
 
@@ -412,23 +608,41 @@ def cube_responses_to_covjson(
     one Coverage, or a CoverageCollection. None when there is no coverage.
 
     Runs in a separate process (see routers/edr_cube.py): for a large cube, like millions of values, converting and
-    serializing takes seconds of Python work that holds the GIL, which would hold up all other requests of the server.
+    serializing takes Python work that holds the GIL, which would hold up all other requests of the server.
 
     Raises:
         CubeParameterError: with the parameter name, when its NetCDF cannot be read
     """
-    coverages: list[Coverage] = []
-    parameters: dict[str, Parameter] = {}
+    cube_coverages: list[CubeCoverage] = []
     for parameter_name, netcdf in responses:
         try:
             with netCDF4.Dataset(f"{parameter_name}.nc", memory=netcdf) as dataset:
-                parameter_coverages = netcdf_to_covjson(metadata, dataset, translate_names, translate_dims)
+                cube_coverages.extend(netcdf_to_cube_coverages(metadata, dataset, translate_names, translate_dims, parameter_name))
         except OSError as exc:
             raise CubeParameterError(parameter_name) from exc
-        for coverage in parameter_coverages or []:
-            coverages.append(coverage)
-            parameters = parameters | coverage.parameters
-    if not coverages:
+    if not cube_coverages:
         return None
-    result: BaseModel = coverages[0] if len(coverages) == 1 else CoverageCollection(coverages=coverages, parameters=parameters)
-    return result.model_dump_json(exclude_none=True, by_alias=True).encode("utf-8")
+    return cube_coverages_json(cube_coverages)
+
+
+def cube_coverages_json(cube_coverages: list[CubeCoverage]) -> bytes:
+    """
+    The CoverageJSON text of one coverage, or of a CoverageCollection of more than one. The values of the ranges are
+    nearly all of a large cube: orjson writes them from their arrays, see range_values. The rest of the text is what
+    the models of covjson_pydantic give.
+    """
+    if len(cube_coverages) == 1:
+        document = cube_coverages[0].coverage.model_dump(mode="json", exclude_none=True, by_alias=True)
+        coverage_documents = [document]
+    else:
+        parameters: dict[str, Parameter] = {}
+        for cube_coverage in cube_coverages:
+            parameters = parameters | cube_coverage.coverage.parameters
+        collection = CoverageCollection.model_construct(
+            coverages=[cube_coverage.coverage for cube_coverage in cube_coverages], parameters=parameters
+        )
+        document = collection.model_dump(mode="json", exclude_none=True, by_alias=True)
+        coverage_documents = document["coverages"]
+    for coverage_document, cube_coverage in zip(coverage_documents, cube_coverages):
+        coverage_document["ranges"][cube_coverage.range_name]["values"] = cube_coverage.values
+    return orjson.dumps(document, option=orjson.OPT_SERIALIZE_NUMPY)

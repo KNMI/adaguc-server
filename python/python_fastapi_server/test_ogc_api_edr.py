@@ -8,7 +8,7 @@ from urllib.parse import urlencode, urlsplit
 import netCDF4
 import numpy as np
 import pytest
-from pyproj import CRS
+from pyproj import CRS, Transformer
 from adaguc.AdagucTestTools import AdagucTestTools
 from fastapi.testclient import TestClient
 
@@ -17,6 +17,7 @@ from routers import edr_cube
 from routers.edr_cube import convert_in_process, get_conversion_processes, make_conversion_pool
 from routers.netcdf_to_covjson import get_epsg_axis_order
 from routers.utils.edr_exception import EdrException
+from routers.utils.edr_utils import normalize_vertical_selection
 from routers.utils.native_grid import (
     cellsize_to_step,
     get_collection_native_crs_details,
@@ -947,7 +948,7 @@ def test_position_brotli_encoding(client: TestClient):
         headers={"Accept-Encoding": "br"},
     )
     assert resp.status_code == 200
-    assert resp.headers["content-type"] == "application/prs.coverage+json"
+    assert resp.headers["content-type"] == "application/vnd.cov+json"
     assert resp.headers["content-encoding"] == "br"
     assert resp.json()["type"] == "CoverageCollection"
 
@@ -1850,3 +1851,246 @@ def test_queries_refuse_other_crs(client: TestClient, crs: str):
     assert resp.status_code == 400
     assert client.get(ROTATED_POLE_CUBE_URL + "&" + urlencode({"crs": crs})).status_code == 400
     assert client.get(TRAJECTORY_URL, params=TRAJECTORY_PARAMS | {"crs": crs}).status_code == 400
+
+
+def test_cube_layers_that_share_a_variable_keep_their_own_name_and_units(client: TestClient):
+    """
+    Layers of the same variable, here wind speed in knots and in m/s: the range and the parameter have the name of the
+    requested parameter, and the units of its values. Before, both were returned under the name of another layer of
+    that variable, with unit "unknown".
+    """
+    url = "/edr/collections/adaguc.tests.arcus_uwcw.hagl_member/cube?bbox=4,51,7,53&resolution-x=2&resolution-y=2&parameter-name="
+    for parameter, unit in (("wind_speed_hagl_kts", "kts"), ("wind_speed_hagl_ms", "m/s")):
+        resp = client.get(url + parameter)
+        assert resp.status_code == 200, resp.text
+        coverage = resp.json()
+        assert list(coverage["ranges"]) == [parameter]
+        assert coverage["parameters"][parameter]["unit"]["symbol"]["value"] == unit
+
+    resp = client.get(url + "wind_speed_hagl_kts,wind_speed_hagl_ms")
+    assert resp.status_code == 200, resp.text
+    coverages = {name: coverage for coverage in resp.json()["coverages"] for name in coverage["ranges"]}
+    assert sorted(coverages) == ["wind_speed_hagl_kts", "wind_speed_hagl_ms"]
+    knots = np.array(coverages["wind_speed_hagl_kts"]["ranges"]["wind_speed_hagl_kts"]["values"], dtype=float)
+    metres_per_second = np.array(coverages["wind_speed_hagl_ms"]["ranges"]["wind_speed_hagl_ms"]["values"], dtype=float)
+    assert np.allclose(knots, metres_per_second * 3600 / 1852, rtol=1e-5)
+
+
+@pytest.mark.parametrize("crs", ["", "&crs=native&bbox=-1,-3,1,-1"])
+def test_cube_layer_with_more_than_one_variable(client: TestClient, crs):
+    """
+    A layer with more than one variable, here wind components: a coverage for each variable, named
+    "<parameter>.<variable>" as in position queries, each with its own units. Before, this was an internal server error.
+    """
+    url = "/edr/collections/adaguc_tests_uwcwdini_windcomponents/cube?parameter-name=wind-hagl&bbox=4,51,7,53&resolution-x=2&resolution-y=2"
+    resp = client.get(url + crs)
+    assert resp.status_code == 200, resp.text
+    coverages = {name: coverage for coverage in resp.json()["coverages"] for name in coverage["ranges"]}
+    assert {"wind-hagl.speed_component", "wind-hagl.direction_component"} <= set(coverages)
+    assert all(name.startswith("wind-hagl.") for name in coverages)
+    for name, unit in (("wind-hagl.speed_component", "kts"), ("wind-hagl.direction_component", "degrees")):
+        coverage = coverages[name]
+        # Every coverage has its own range and parameter only
+        assert list(coverage["ranges"]) == [name] and list(coverage["parameters"]) == [name]
+        assert coverage["parameters"][name]["unit"]["symbol"]["value"] == unit
+        values = coverage["ranges"][name]["values"]
+        assert len(values) == int(np.prod(coverage["ranges"][name]["shape"])) and any(value is not None for value in values)
+
+
+def test_cube_references_every_axis(client: TestClient):
+    """CoverageJSON requires a reference system for the x, y, z and t axes: also the vertical axis has one, and only the axes that exist"""
+    resp = client.get(
+        "/edr/collections/testcollection.testcollection/cube?bbox=5.5,52.5,6.5,53.5&datetime=2024-06-01T01:00:00Z&parameter-name=testdata&z=40"
+    )
+    assert resp.status_code == 200, resp.text
+    domain = resp.json()["domain"]
+    referenced = {coordinate: connection["system"] for connection in domain["referencing"] for coordinate in connection["coordinates"]}
+    assert set(referenced) == set(domain["axes"]) == {"x", "y", "z", "t"}
+    assert referenced["z"] == {"type": "VerticalCRS", "description": {"en": "height"}}
+    assert referenced["t"]["type"] == "TemporalRS" and referenced["x"]["type"] == "GeographicCRS"
+    # The units of the values, as in the collection metadata
+    collection = client.get("/edr/collections/testcollection.testcollection").json()
+    unit = collection["parameter_names"]["testdata"]["unit"]["symbol"]["value"]
+    assert unit != "unknown" and resp.json()["parameters"]["testdata"]["unit"]["symbol"]["value"] == unit
+
+
+def test_cube_values_are_where_the_axes_say(client: TestClient):
+    """
+    A cube of more than one time step and more than one level: the range has the axes t, z, y, x, with x last and y
+    second to last, and every value is at the place that those axes give it. The values of this file tell their level
+    and time: level index * 100000 + time index * 10000 + ..., as the cube of one level and one time step shows.
+    Before, the range said z, t, y, x while the values were in the order t, z, y, x.
+    """
+    url = "/edr/collections/testcollection.testcollection/cube?bbox=5.5,52.5,7.5,53.5&parameter-name=testdata"
+    resp = client.get(url + "&datetime=2024-06-01T01:00:00Z/2024-06-01T02:00:00Z&z=*")
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"] == "application/vnd.cov+json"
+    coverage = resp.json()
+    testdata = coverage["ranges"]["testdata"]
+    assert testdata["axisNames"] == ["t", "z", "y", "x"]
+    assert testdata["shape"] == [2, 4, 1, 2]
+    values = np.array(testdata["values"]).reshape(testdata["shape"])
+    levels, times = coverage["domain"]["axes"]["z"]["values"], coverage["domain"]["axes"]["t"]["values"]
+    assert levels == [10, 20, 30, 40] and times == ["2024-06-01T01:00:00Z", "2024-06-01T02:00:00Z"]
+    for time_index, time in enumerate(times):
+        for level_index, level in enumerate(levels):
+            # The same values as a cube of this one level and time step
+            single = client.get(url + f"&datetime={time}&z={level:g}").json()
+            assert single["ranges"]["testdata"]["axisNames"] == ["t", "z", "y", "x"]
+            assert values[time_index, level_index].ravel().tolist() == single["ranges"]["testdata"]["values"]
+            assert values[time_index, level_index, 0, 0] == level_index * 100000 + time_index * 10000 + 101
+
+
+@pytest.mark.parametrize(
+    ("z", "expected"),
+    [
+        ("40", "40"),
+        ("40.0", "40"),  # as a response gives the level
+        ("4e1", "40"),
+        ("10.0,20.00", "10,20"),  # a list
+        ("10.0/30.0", "10/30"),  # a range
+        ("5.0/35.0", "5/35"),  # whole numbers that are not a level
+        ("R2/10.0/10.0", "R2/10/10"),  # a recurring interval
+        ("0.50", "0.5"),  # written as the level
+        ("0.25", "0.25"),  # not a level and not a whole number: as it is
+        ("*", "*"),
+        ("surface", "surface"),
+        ("nan", "nan"),
+    ],
+)
+def test_normalize_vertical_selection(z, expected):
+    """Numbers in the z parameter are written as the levels of the layer, so 10.0 selects the level 10"""
+    assert normalize_vertical_selection(z, ["0.5", "10", "20", "30", "40", "surface"]) == expected
+
+
+@pytest.mark.parametrize("query", ["cube?bbox=5.5,52.5,6.5,53.5", "position?coords=POINT(6 53)", "trajectory?coords=LINESTRING(5.1 52.1,8.1 52.1)"])
+@pytest.mark.parametrize(("z", "same_as"), [("40.0", "40"), ("4e1", "40"), ("10.0,20.0", "10,20"), ("10.0/30.0", "10/30")])
+def test_z_as_a_response_gives_it(client: TestClient, query, z, same_as):
+    """
+    A response gives a level as a number, like 40.0. Asking for z=40.0 gives the same as z=40, for one level, a list and
+    a range, in cube, position and trajectory queries. Before, z=40.0 was refused, as the level is 40.
+    """
+    url = f"/edr/collections/testcollection.testcollection/{query}&datetime=2024-06-01T01:00:00Z&parameter-name=testdata&z="
+    expected = client.get(url + same_as)
+    assert expected.status_code == 200, expected.text
+    resp = client.get(url + z)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == expected.json()
+    # The response has the levels that were asked for
+    coverages = resp.json().get("coverages", [resp.json()])
+    levels = {level for coverage in coverages for level in coverage["domain"]["axes"]["z"]["values"]}
+    assert levels == {"40": {40}, "10,20": {10, 20}, "10/30": {10, 20, 30}}[same_as]
+
+
+def test_z_that_is_not_a_level(client: TestClient):
+    """A level that the layer does not have is still refused"""
+    url = "/edr/collections/testcollection.testcollection/cube?bbox=5.5,52.5,6.5,53.5&datetime=2024-06-01T01:00:00Z&parameter-name=testdata&z="
+    assert client.get(url + "45.0").status_code == 400
+
+
+def sounding_profiles(body: dict) -> dict:
+    """{(parameter, time): (levels, values)} of a position or cube response of one location"""
+    profiles = {}
+    for coverage in body.get("coverages", [body]):
+        axes = coverage["domain"]["axes"]
+        for name, array in coverage["ranges"].items():
+            names, shape = array["axisNames"], array["shape"]
+            values = np.array(array["values"], dtype=float).reshape(shape)
+            # Time first, then the levels; the other axes have one value
+            order = [names.index("t"), names.index("z")] + [axis for axis, axis_name in enumerate(names) if axis_name not in ("t", "z")]
+            values = values.transpose(order).reshape(shape[names.index("t")], shape[names.index("z")])
+            for index, time_value in enumerate(axes["t"]["values"]):
+                profiles[(name, time_value)] = (axes["z"]["values"], values[index].tolist())
+    return profiles
+
+
+@pytest.mark.parametrize(("lon", "lat"), [(6.0, 53.0), (5.2, 52.0), (7.2, 53.4)])
+def test_sounding_by_cube_is_the_sounding_by_position(client: TestClient, lon, lat):
+    """
+    A sounding, all levels of some time steps at one location, by a position query and by a cube query of one position
+    at that location: the same levels, time steps and values. Position gives a coverage for every time step with the
+    axes z and t, cube gives one coverage with the axes t, z, y and x.
+    """
+    common = "&datetime=2024-06-01T01:00:00Z/2024-06-01T03:00:00Z&parameter-name=testdata,testdata2&z=*"
+    position = client.get(f"/edr/collections/testcollection.testcollection/position?coords=POINT({lon} {lat})" + common)
+    half = 0.0005
+    cube = client.get(
+        f"/edr/collections/testcollection.testcollection/cube?bbox={lon - half},{lat - half},{lon + half},{lat + half}&resolution-x=1&resolution-y=1" + common
+    )
+    assert position.status_code == 200, position.text
+    assert cube.status_code == 200, cube.text
+    by_position, by_cube = sounding_profiles(position.json()), sounding_profiles(cube.json())
+    assert len(by_position) == 6 and {name for name, _ in by_position} == {"testdata", "testdata2"}
+    assert {len(levels) for levels, _ in by_position.values()} == {3, 4}
+    assert by_cube == by_position
+
+
+@pytest.mark.parametrize("orientation", ["xasc_yasc", "xasc_ydesc", "xdesc_yasc", "xdesc_ydesc"])
+def test_cube_of_a_part_of_the_grid(client: TestClient, orientation):
+    """
+    A cube of a small part of the grid: adaguc-server then reads only that part of the file, not the whole grid. The
+    cells and their values are those of the grid, whatever the order in which x and y are stored. Every cell of these
+    files holds row * 100 + column, see data/datasets/native_grid_orientation.
+    """
+    url = f"/edr/collections/adaguc.tests.native_grid_orientation.{orientation}"
+    parameter = f"cell_{orientation}"
+    with netCDF4.Dataset(os.path.join(os.environ["ADAGUC_PATH"], "data", "datasets", "native_grid_orientation", f"{orientation}.nc")) as source:
+        grid_x, grid_y = np.sort(source.variables["x"][:]), np.sort(source.variables["y"][:])
+    columns, rows = list(range(9, 13)), list(range(15, 19))
+    assert len(grid_x) > 3 * len(columns) and len(grid_y) > 3 * len(rows)
+
+    # crs=native: a bbox inside 4 x 4 cells
+    bbox = (grid_x[columns[0]] - 0.05, grid_y[rows[0]] - 0.05, grid_x[columns[-1]] + 0.05, grid_y[rows[-1]] + 0.05)
+    resp = client.get(url + f"/cube?parameter-name={parameter}&crs=native&bbox=" + ",".join(repr(float(value)) for value in bbox))
+    assert resp.status_code == 200, resp.text
+    coverage = resp.json()
+    x, y = coverage["domain"]["axes"]["x"]["values"], coverage["domain"]["axes"]["y"]["values"]
+    assert sorted(x) == pytest.approx(grid_x[columns]) and sorted(y) == pytest.approx(grid_y[rows])
+    values = np.array(coverage["ranges"][parameter]["values"], dtype=float).reshape(len(y), len(x))
+    for j, y_value in enumerate(y):
+        for i, x_value in enumerate(x):
+            row, column = int(np.argmin(np.abs(grid_y - y_value))), int(np.argmin(np.abs(grid_x - x_value)))
+            assert values[j, i] == row * 100 + column
+
+    # EPSG:4326: one position, at the centre of a cell
+    collection = client.get(url).json()
+    native = next(d for d in collection["data_queries"]["cube"]["link"]["variables"]["crs_details"] if d["crs"] == "native")
+    row, column = 16, 10
+    lon, lat = Transformer.from_crs(CRS.from_wkt(native["wkt"]), "EPSG:4326", always_xy=True).transform(grid_x[column], grid_y[row])
+    resp = client.get(url + f"/cube?parameter-name={parameter}&bbox={lon - 0.001},{lat - 0.001},{lon + 0.001},{lat + 0.001}&resolution-x=1&resolution-y=1")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ranges"][parameter]["values"] == [row * 100 + column]
+
+
+def test_cube_reads_its_parameters_at_the_same_time_and_keeps_their_order(monkeypatch):
+    """
+    A cube sends a WCS request for each parameter. They run at the same time, at most get_parallel_parameters() of them,
+    and the results are in the order of the requests, also when a later one is ready first.
+    """
+    running, most_running = 0, 0
+
+    async def call_adaguc(url):
+        nonlocal running, most_running
+        running += 1
+        most_running = max(most_running, running)
+        # The first request takes the longest
+        await asyncio.sleep(0.05 if url == b"parameter 0" else 0.01)
+        running -= 1
+        return (1 if url == b"parameter 2" else 0), b"coverage of " + url, {"x": url}
+
+    monkeypatch.setattr(edr_cube, "call_adaguc", call_adaguc)
+    monkeypatch.setattr(edr_cube, "ADAGUC_NUMPARALLELPROCESSES", 4)
+    assert edr_cube.get_parallel_parameters() == 3
+    urls = [f"parameter {index}".encode() for index in range(7)]
+    results = asyncio.run(edr_cube.get_coverages(urls))
+    assert [body for _, body, _ in results] == [b"coverage of " + url for url in urls]
+    # A request that failed keeps its place, with its status
+    assert [status for status, _, _ in results] == [0, 0, 1, 0, 0, 0, 0]
+    assert most_running == 3
+
+    # With room for one or two requests on the server, a cube sends one at a time
+    for processes in (1, 2):
+        monkeypatch.setattr(edr_cube, "ADAGUC_NUMPARALLELPROCESSES", processes)
+        most_running = 0
+        assert len(asyncio.run(edr_cube.get_coverages(urls))) == 7
+        assert most_running == 1

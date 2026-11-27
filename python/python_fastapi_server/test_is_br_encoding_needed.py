@@ -8,6 +8,7 @@ from routers.is_br_encoding_needed import requires_encoding
         "application/json",
         "application/json; charset=utf-8",
         "Application/JSON",
+        "application/vnd.cov+json",
         "application/prs.coverage+json",
         "application/geo+json",
         "application/vnd.ogc.wms_xml+xml",
