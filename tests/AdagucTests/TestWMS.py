@@ -9,6 +9,7 @@ import unittest
 import json
 import re
 import datetime
+import netCDF4
 from adaguc.AdagucTestTools import AdagucTestTools
 from lxml import etree, objectify
 from conftest import (
@@ -541,6 +542,178 @@ class TestWMS(unittest.TestCase):
                     expected_values = [f"{float(value):.2f}" for value in json_values]
                 self.assertEqual(row_values, expected_values)
                 self.assertEqual(data, AdagucTestTools().readfromfile(self.expectedoutputsspath + filename))
+
+    # Helpers and constants for the GetPointValue JSON tests below.
+    #
+    # testdata_packed_fillvalue.nc has one packed variable "packed" (int16, scale_factor 0.1, _FillValue -9999) on 3 levels.
+    # Two of its cells, as (lon, lat):
+    FILLVALUE_CELL = ("3.5", "52.5")  # the fill value on all 3 levels
+    DATA_CELL = ("4.5", "52.5")  # column 4, row 2: the values 2.4, 12.4 and 22.4 on the 3 levels
+
+    @staticmethod
+    def xy(cell):
+        """The X and Y parameters of GetPointValue for a (lon, lat) cell; with CRS=EPSG:4326, X is the longitude."""
+        lon, lat = cell
+        return f"&X={lon}&Y={lat}"
+
+    @staticmethod
+    def get_point_value_json(query, env):
+        """Run a GetPointValue request with INFO_FORMAT=application/json and return the parsed result list."""
+        status, data, _ = AdagucTestTools().runADAGUCServer(
+            query + "&SERVICE=WMS&REQUEST=GetPointValue&VERSION=1.3.0&CRS=EPSG:4326&INFO_FORMAT=application/json", env=env
+        )
+        assert status == 0
+        return json.loads(data)
+
+    @staticmethod
+    def values_of(result):
+        """All values in the "data" of one JSON result. "data" is nested per dimension, e.g. {reference_time: {time: value}}."""
+        values = [result["data"]]
+        while isinstance(values[0], dict):
+            values = [value for nested in values for value in nested.values()]
+        return values
+
+    def test_WMSGetPointValue_two_variables_json(self):
+        """
+        Bug: for a layer with two variables, the results of the first variable were not cleared before the second one. With
+        enough time steps (std::sort is not stable) the second variable then showed values of the first.
+
+        Test: ask the two-variable layer for all 60 time steps, and compare the result of each variable with the same request on
+        a layer that has only that variable (source=, one layer per variable, so nothing to mix up).
+        """
+        AdagucTestTools().cleanTempDir()
+        env = make_adaguc_env("adaguc.tests.getpointvalue_json.xml")
+        update_db(env)
+        point = "&X=5.15&Y=52.67&time=*"
+
+        results = self.get_point_value_json("DATASET=adaguc.tests.getpointvalue_json&QUERY_LAYERS=xy-wind" + point, env)
+        self.assertEqual([result["variablename"] for result in results], ["x-wind-hagl", "y-wind-hagl"])
+
+        for result in results:
+            variable = result["variablename"]
+            with self.subTest(variable=variable):
+                self.assertEqual(len(self.values_of(result)), 60)
+                (alone,) = self.get_point_value_json(
+                    f"source=wcs_processed_8x7_uwcw_ha43_dini_5p5km_wind-speed-xy_20240905T00.nc&QUERY_LAYERS={variable}" + point, self.env
+                )
+                self.assertEqual(result["data"], alone["data"])
+
+    def test_WMSGetPointValue_packed_fillvalue_post_processing_json(self):
+        """
+        Bug: post-processing that changes the values (a unit conversion, Beaufort) compared the unpacked data with the packed
+        nodata value. A fill cell was therefore converted as if it were data (for example -999.9 + 10 = -989.9), and not
+        reported as nodata.
+
+        Test: two layers on the packed variable, one with ax+b (+10) and one with Beaufort. The fill cell must be nodata on all
+        levels, the data cell must have the converted values.
+        """
+        AdagucTestTools().cleanTempDir()
+        env = make_adaguc_env("adaguc.tests.getpointvalue_json.xml")
+        update_db(env)
+        source = netCDF4.Dataset(ADAGUC_PATH + "/data/datasets/testdata_packed_fillvalue.nc").variables["packed"][:]
+        self.assertEqual([round(float(value), 6) for value in source[:, 2, 4]], [2.4, 12.4, 22.4])
+
+        expected_data_cell_values = {
+            "packed-plus-ten": ["12.400000", "22.400000", "32.400000"],  # 2.4, 12.4 and 22.4, plus 10
+            "packed-beaufort": ["2.000000", "6.000000", "9.000000"],  # 2.4, 12.4 and 22.4 m s-1 in Beaufort
+        }
+        for layer, expected_values in expected_data_cell_values.items():
+            for cell, expected in ((self.FILLVALUE_CELL, ["nodata"] * 3), (self.DATA_CELL, expected_values)):
+                with self.subTest(layer=layer, cell=cell):
+                    (result,) = self.get_point_value_json(
+                        f"DATASET=adaguc.tests.getpointvalue_json&QUERY_LAYERS={layer}{self.xy(cell)}&elevation=1/3", env
+                    )
+                    self.assertEqual(self.values_of(result), expected)
+
+    def test_WMSGetPointValue_packed_fillvalue_json_matches_text(self):
+        """
+        Bug: the JSON path unpacks the data (scale_factor), but compared it with the packed nodata value, so a fill cell gave
+        the unpacked fill value (-999.9) instead of nodata. Reading the same variable again (non-consecutive levels "1,3"
+        make two reads) also unpacked the _FillValue attribute again.
+
+        Test: text/plain reads the values through another code path, which was correct. Ask text/plain one level at a time as
+        the reference, then check that JSON gives the same, for consecutive (1/3) and non-consecutive (1,3) levels.
+        """
+        AdagucTestTools().cleanTempDir()
+        layer = "source=testdata_packed_fillvalue.nc&QUERY_LAYERS=packed"
+        for cell, expect_nodata in ((self.FILLVALUE_CELL, True), (self.DATA_CELL, False)):
+            point = self.xy(cell)
+
+            # Reference: text/plain, one request per level. A text row looks like "    packed 2.400000 m s-1" or "    packed nodata".
+            text_values = {}
+            for level in ("1", "2", "3"):
+                status, data, _ = AdagucTestTools().runADAGUCServer(
+                    layer
+                    + point
+                    + f"&SERVICE=WMS&REQUEST=GetPointValue&VERSION=1.3.0&CRS=EPSG:4326&INFO_FORMAT=text/plain&elevation={level}",
+                    env=self.env,
+                )
+                self.assertEqual(status, 0)
+                (text_values[level],) = re.findall(r"^\s+-?\s*packed (nodata|[-\d.]+)", data.decode(), re.MULTILINE)
+            self.assertEqual(all(value == "nodata" for value in text_values.values()), expect_nodata)
+
+            # JSON gives a value per level: {"1": "2.400000", "2": ...}
+            for elevation, levels in (("1/3", ["1", "2", "3"]), ("1,3", ["1", "3"])):
+                with self.subTest(cell=cell, elevation=elevation):
+                    (result,) = self.get_point_value_json(layer + point + f"&elevation={elevation}", self.env)
+                    self.assertEqual(result["data"], {level: text_values[level] for level in levels})
+
+    def test_WMSGetFeatureInfo_two_layers(self):
+        # GetFeatureInfo on two layers in one request gives one result per layer, in the order of QUERY_LAYERS.
+        AdagucTestTools().cleanTempDir()
+        layers = ["air-temperature", "wind-from-direction"]
+        # Pixel I=25, J=15 of this 50x50 image is in the source cell x=5.5, y=53.5 (column 2, row 3)
+        source = netCDF4.Dataset(ADAGUC_PATH + "/data/datasets/convert_units/convert_units_data.nc")
+        expected_values = [float(source.variables[layer][2, 3, 2]) for layer in layers]
+        self.assertNotEqual(expected_values[0], expected_values[1])
+        query = (
+            "source=convert_units%2Fconvert_units_data.nc&SERVICE=WMS&REQUEST=GetFeatureInfo&VERSION=1.3.0"
+            f"&LAYERS={','.join(layers)}&QUERY_LAYERS={','.join(layers)}&CRS=EPSG%3A4326&BBOX=50,3,55,8&WIDTH=50&HEIGHT=50&I=25&J=15"
+            "&STYLES=&time=2026-02-13T02%3A00%3A00Z&INFO_FORMAT="
+        )
+
+        status, data, _ = AdagucTestTools().runADAGUCServer(query + "application/json", env=self.env)
+        self.assertEqual(status, 0)
+        results = json.loads(data)
+        self.assertEqual([result["layername"] for result in results], layers)
+        for result, expected_value in zip(results, expected_values):
+            (value,) = result["data"]["2026-02-13T00:00:00Z"].values()
+            self.assertAlmostEqual(float(value), expected_value, places=5)
+
+        for info_format, extension in (("text/plain", "txt"), ("text/html", "html")):
+            with self.subTest(info_format=info_format):
+                filename = f"test_WMSGetFeatureInfo_two_layers.{extension}"
+                status, data, _ = AdagucTestTools().runADAGUCServer(query + info_format, env=self.env)
+                AdagucTestTools().writetofile(self.testresultspath + filename, data)
+                self.assertEqual(status, 0)
+                text = data.decode()
+                self.assertLess(text.index(layers[0]), text.index(layers[1]))
+                self.assertEqual(data, AdagucTestTools().readfromfile(self.expectedoutputsspath + filename))
+
+    def test_WMS_exception_formats(self):
+        # The format of an error follows VERSION and EXCEPTIONS. The exit status is the HTTP status (404 for an unknown layer).
+        AdagucTestTools().cleanTempDir()
+        query = "source=testdata.nc&SERVICE=WMS&REQUEST=GetMap&LAYERS=doesnotexist&STYLES=&WIDTH=100&HEIGHT=100&FORMAT=image/png&"
+        cases = [
+            ("test_WMS_exception_1_1_1.xml", "VERSION=1.1.1&SRS=EPSG:4326&BBOX=0,50,10,55", "text/xml"),
+            ("test_WMS_exception_1_3_0.xml", "VERSION=1.3.0&CRS=EPSG:4326&BBOX=50,0,55,10", "text/xml"),
+            ("test_WMS_exception_blank_1_3_0.png", "VERSION=1.3.0&CRS=EPSG:4326&BBOX=50,0,55,10&EXCEPTIONS=BLANK", "image/png"),
+            (
+                "test_WMS_exception_blank_1_1_1.png",
+                "VERSION=1.1.1&SRS=EPSG:4326&BBOX=0,50,10,55&EXCEPTIONS=application/vnd.ogc.se_blank",
+                "image/png",
+            ),
+        ]
+        for filename, parameters, content_type in cases:
+            with self.subTest(filename=filename):
+                status, data, headers = AdagucTestTools().runADAGUCServer(query + parameters, env=self.env, showLogOnError=False)
+                AdagucTestTools().writetofile(self.testresultspath + filename, data)
+                self.assertEqual(status, 404)
+                self.assertIn(f"Content-Type:{content_type}", headers)
+                if content_type == "text/xml":
+                    self.assertEqual(data, AdagucTestTools().readfromfile(self.expectedoutputsspath + filename))
+                else:
+                    self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_Report_nounits(self):
         AdagucTestTools().cleanTempDir()
