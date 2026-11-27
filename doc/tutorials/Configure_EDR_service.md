@@ -136,7 +136,9 @@ Without resolution parameters, or with `resolution-x=0&resolution-y=0`, the grid
     data.
 
 The figures below show a source grid that is turned against longitude/latitude, as a rotated pole or projected grid
-is. They are schematic, but the cells are calculated with the rules of adaguc-server.
+is. They are schematic, but the cells are calculated with the rules of adaguc-server. The source grid has 20 x 14
+cells of 0.1 native units. The numbers on the axes are the values of the bbox: left and right on the x axis, bottom
+and top on the y axis.
 
 ![EDR cube in EPSG:4326: a regular longitude/latitude grid over the bbox, on top of the turned source grid](edr_cube_epsg4326.svg)
 
@@ -152,23 +154,54 @@ cell centres of the source grid, and some source cells are not used.*
 
 ![EDR cube with resolution-x and resolution-y, in EPSG:4326 and with crs=native](edr_cube_resolution.svg)
 
-*Left, EPSG:4326: `resolution-x=4&resolution-y=3` gives a grid of 4 x 3 cells over the bbox. The positions are the
-centres of those cells, half a cell inside the bbox. Most source cells are not used. Middle, `crs=native`:
-`resolution-x=4&resolution-y=2` on 9 x 6 cells gives every 3rd cell in x (9 / 4, rounded up) and in y (6 / 2), the
-middle cell of each block of 3 x 3 cells. That is 3 positions in x, not 4: every 2nd cell would give 5 positions,
-more than asked for. Right, coarser: `resolution-x=2&resolution-y=1` gives every 5th cell in x (9 / 2, rounded up)
-and every 6th in y, so 2 x 1 positions. The one position in y is the lower middle cell of the 6 cells.*
+*Left, EPSG:4326, `bbox=4.4,51.6,5.6,52.4`: `resolution-x=6&resolution-y=4` gives a grid of 6 x 4 cells over the
+bbox. The bbox is 1.2 degrees wide, so the cells are 1.2 / 6 = 0.2 degrees. The positions are the centres of those
+cells, half a cell inside the bbox. Most source cells are not used. Middle, `crs=native`,
+`bbox=-0.77,-0.47,0.77,0.47`: the bbox touches 16 x 10 native cells of 0.1, from -0.8 to 0.8 in x. The same
+`resolution-x=6&resolution-y=4` gives every 3rd cell in x (16 / 6 = 2.7, rounded up) and in y (10 / 4 = 2.5, rounded
+up), the middle cell of each block of 3 x 3 cells. That is 5 x 3 positions, not 6 x 4: every 2nd cell would give
+8 x 5 positions, more than asked for. Right, coarser: `resolution-x=3&resolution-y=2` gives every 6th cell in x
+(16 / 3 = 5.3, rounded up) and every 5th in y (10 / 2), so 3 x 2 positions.*
 
 ### With `resolution_x` and `resolution_y` (cell size)
 
 ![EDR cube with resolution_x and resolution_y, the cell size, in EPSG:4326 and with crs=native](edr_cube_cellsize.svg)
 
-*Left, EPSG:4326: `resolution_x=0.15&resolution_y=0.15` on a bbox of 0.72 x 0.46 degrees gives 5 x 3 cells (0.72 /
-0.15 = 4.8 and 0.46 / 0.15 = 3.1, rounded). The cells are 0.144 x 0.153 degrees, so that they fit the bbox. Middle,
-`crs=native`: `resolution_x=0.32&resolution_y=0.2` on native cells of 0.1 gives blocks of 3 x 2 cells (0.32 / 0.1 =
-3.2, rounded to 3) and the middle cell of each block. A block of an even number of cells, here 2 in y, lies half a
-cell lower, so that its centre is still the centre of a native cell. Right, coarser:
-`resolution_x=0.5&resolution_y=0.4` gives blocks of 5 x 4 cells, so 2 x 2 positions.*
+*Left, EPSG:4326, `bbox=4.4,51.6,5.6,52.4`: `resolution_x=0.25&resolution_y=0.25` gives 5 x 3 cells (1.2 / 0.25 =
+4.8 and 0.8 / 0.25 = 3.2, rounded to the nearest whole number). The cells are 0.24 x 0.267 degrees, so that they fit
+the bbox. Middle, `crs=native`, `bbox=-0.77,-0.47,0.77,0.47`: `resolution_x=0.32&resolution_y=0.2` on native cells
+of 0.1 gives blocks of 3 x 2 cells (0.32 / 0.1 = 3.2, rounded to 3, and 0.2 / 0.1 = 2) and the middle cell of each
+block, so 5 x 5 positions on 16 x 10 cells. A block of an even number of cells, here 2 in y, lies half a cell lower,
+so that its centre is still the centre of a native cell. Right, coarser: `resolution_x=0.5&resolution_y=0.4` gives
+blocks of 5 x 4 cells, so 3 x 3 positions. The bbox does not change the size of the blocks, only how many fit.*
+
+### Example with a real grid
+
+These are responses of adaguc-server for a rotated pole grid over the Netherlands of 26 x 28 cells of 0.11 rotated
+degrees: the test dataset `adaguc.tests.rotatedpole_edr`, with the file `data/datasets/test_rotated_pole_RACMO.nc`.
+The bbox `4,51,7,53` in longitude/latitude covers about the same area as the bbox `-0.9,-1.75,0.95,0.25` in the
+rotated coordinates of the grid. Each request starts with:
+
+```text
+/edr/collections/adaguc.tests.rotatedpole_edr.rotatedpole/cube?parameter-name=pr_adjust
+```
+
+| Rest of the request | Positions (x by y) | Distance between positions | First x values |
+|---|---|---|---|
+| `&bbox=4,51,7,53` | 16 x 18 | 0.1875 x 0.1111 degrees | 4.09375, 4.28125, 4.46875 |
+| `&bbox=4,51,7,53&resolution-x=6&resolution-y=4` | 6 x 4 | 0.5 x 0.5 degrees | 4.25, 4.75, 5.25 |
+| `&bbox=4,51,7,53&resolution_x=0.5&resolution_y=0.5` | 6 x 4 | 0.5 x 0.5 degrees | 4.25, 4.75, 5.25 |
+| `&crs=native&bbox=-0.9,-1.75,0.95,0.25` | 18 x 19 | 0.11 x 0.11 rotated degrees: every cell | -0.87, -0.76, -0.65 |
+| `&crs=native&bbox=-0.9,-1.75,0.95,0.25&resolution-x=6&resolution-y=4` | 6 x 4 | 0.33 x 0.55: every 3rd cell in x, every 5th in y | -0.76, -0.43, -0.1 |
+| `&crs=native&bbox=-0.9,-1.75,0.95,0.25&resolution-x=9&resolution-y=9` | 9 x 6 | 0.22 x 0.33: every 2nd cell in x, every 3rd in y | -0.87, -0.65, -0.43 |
+| `&crs=native&bbox=-0.9,-1.75,0.95,0.25&resolution_x=0.33&resolution_y=0.33` | 6 x 6 | 0.33 x 0.33: every 3rd cell | -0.76, -0.43, -0.1 |
+
+- **EPSG:4326, first three rows:** the positions are longitudes and latitudes, half a cell inside the bbox: 4.25 is
+  half of 0.5 degrees from 4. They are not cell centres of the rotated grid.
+- **`crs=native`, last four rows:** the bbox holds 18 x 19 native cells, and every x value is the centre of a native
+  cell (-0.87, -0.76, -0.65 and so on).
+- **`resolution-x=9&resolution-y=9`:** in x, 18 cells / 9 gives every 2nd cell and 9 positions. In y, 19 cells / 9
+  is 2.1, rounded up to every 3rd cell, which gives 6 positions instead of 9.
 
 ### Differences from OGC API EDR
 
