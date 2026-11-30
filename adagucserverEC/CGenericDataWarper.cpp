@@ -54,7 +54,7 @@ GenericDataWarper::~GenericDataWarper() {
 }
 
 // Reproj back and forth boundingbox in GeoParameters to make valid proj coordinates which always have the same range.
-std::vector<double> getWorldShifts(CImageWarper &warper, const f8box &bbox) {
+double getWorldWidth(CImageWarper &warper) {
   std::string destinationProj4 = warper.getDestProjString();
   double world = 0;
   if (isLonLatProjection(destinationProj4)) {
@@ -63,8 +63,13 @@ std::vector<double> getWorldShifts(CImageWarper &warper, const f8box &bbox) {
     double x0 = 0, x1 = 1, y0 = 0, y1 = 0;
     if (warper.reprojfromLatLon(x0, y0) == 0 && warper.reprojfromLatLon(x1, y1) == 0) world = 360 * (x1 - x0);
   }
+  return world > 0 && std::isfinite(world) ? world : 0;
+}
+
+std::vector<double> getWorldShifts(CImageWarper &warper, const f8box &bbox) {
+  const double world = getWorldWidth(warper);
   std::vector<double> shifts;
-  if (!(world > 0) || !std::isfinite(world)) return shifts;
+  if (world == 0) return shifts;
   const double left = std::min(bbox.left, bbox.right), right = std::max(bbox.left, bbox.right);
   const double edge = world / 2 - 1e-9 * world; // A bbox that ends at the edge of the world is not in the next one
   for (int times : {-2, -1, 1, 2}) {

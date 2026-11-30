@@ -39,6 +39,10 @@ f8box reprojBBox(GeoParameters &input, CImageWarper *warper);
 ProjectionGrid *makeProjection(double halfCell, CImageWarper *warper, i4box &pixelExtentBox, GeoParameters &sourceGeoParams, GeoParameters &destGeoParams, GDWState &warperState);
 ProjectionGrid *makeStridedProjection(double halfCell, CImageWarper *warper, i4box &pixelExtentBox, GeoParameters &sourceGeoParams, GeoParameters &destGeoParams, GDWState &warperState);
 
+// The width of the world in the destination projection of the warper, when that is longitude/latitude or Mercator: there the world
+// repeats beyond 180 degrees east and west. Zero in other projections.
+double getWorldWidth(CImageWarper &warper);
+
 // A bbox in longitude/latitude or Mercator can reach beyond 180 degrees east or west, where the world repeats. Returns the shifts
 // of the bbox, in whole worlds, for which it lies partly in the first world. The warper is that of the source to this destination.
 std::vector<double> getWorldShifts(CImageWarper &warper, const f8box &bbox);
@@ -271,9 +275,7 @@ void warpTransformGrid(GDWState &warperState, ProjectionGrid *&projectionGrid, b
   }
   StopWatch_Measure("warpTransformGrid: done marking invalid projected points");
 
-  bool isMercator = isMercatorProjection(destGeoParams.crs);
-  bool isLonLatOrMercatorProjection = isLonLatProjection(destGeoParams.crs) == true || isMercator;
-  double sphereWidth = isMercator ? 40000000 : 360;
+  const double worldWidth = getWorldWidth(*warper);
   int offs1 = 0;
   int offs2 = 1;
   int offs3 = dataWidth + 1 + 1;
@@ -319,22 +321,21 @@ void warpTransformGrid(GDWState &warperState, ProjectionGrid *&projectionGrid, b
           double quadX[4] = {px[p + offs1], px[p + offs2], px[p + offs3], px[p + offs4]};
           double quadY[4] = {py[p + offs1], py[p + offs2], py[p + offs3], py[p + offs4]};
 
-          if (isLonLatOrMercatorProjection) {
-            double lonMin = std::min(quadX[0], std::min(quadX[1], std::min(quadX[2], quadX[3])));
-            double lonMax = std::max(quadX[0], std::max(quadX[1], std::max(quadX[2], quadX[3])));
-            if (lonMax - lonMin >= sphereWidth * 0.9) {
-              double lonMiddle = (lonMin + lonMax) / 2.0;
-              if (lonMiddle > 0) {
-                quadX[0] += sphereWidth;
-                quadX[1] += sphereWidth;
-                quadX[2] += sphereWidth;
-                quadX[3] += sphereWidth;
-              } else {
-                quadX[0] -= sphereWidth;
-                quadX[1] -= sphereWidth;
-                quadX[2] -= sphereWidth;
-                quadX[3] -= sphereWidth;
+          // The dateline runs through a cell that has corners on both sides of the world, which makes its quad as wide as the world.
+          // Its western corners are moved a world to the east, which gives the cell as it lies over the eastern edge of the world.
+          // It is drawn there, and once more a world to the west, over the western edge.
+          bool isOnDateline = false;
+          if (worldWidth > 0) {
+            const auto [lonMin, lonMax] = std::minmax({quadX[0], quadX[1], quadX[2], quadX[3]});
+            if (lonMax - lonMin >= worldWidth * 0.9) {
+              const double lonMiddle = (lonMin + lonMax) / 2.0;
+              for (double &lon : quadX) {
+                if (lon < lonMiddle) lon += worldWidth;
               }
+              // A cell around the pole has corners at all longitudes and stays more than half a world wide: it can not be drawn as a quad
+              const auto [easternMin, easternMax] = std::minmax({quadX[0], quadX[1], quadX[2], quadX[3]});
+              isOnDateline = easternMax - easternMin < worldWidth / 2;
+              doDraw = isOnDateline;
             }
           }
 
@@ -382,6 +383,11 @@ void warpTransformGrid(GDWState &warperState, ProjectionGrid *&projectionGrid, b
             warperState.sourceIndexY = (warperState.sourceGridHeight - 1 - (y + pixelExtentBox.bottom));
             T value = ((T *)warperState.sourceGrid)[warperState.sourceIndexX + warperState.sourceIndexY * warperState.sourceGridWidth];
             gdwDrawQuad(quadX, quadY, value, warperState, drawFunction);
+            if (isOnDateline) {
+              const double worldInPixels = worldWidth * multiDestX;
+              double westernQuadX[4] = {quadX[0] - worldInPixels, quadX[1] - worldInPixels, quadX[2] - worldInPixels, quadX[3] - worldInPixels};
+              gdwDrawQuad(westernQuadX, quadY, value, warperState, drawFunction);
+            }
           }
         }
       }

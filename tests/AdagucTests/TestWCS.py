@@ -16,6 +16,7 @@ import pytest
 from netCDF4 import Dataset
 from PIL import Image, TiffImagePlugin
 from adaguc.AdagucTestTools import AdagucTestTools
+from conftest import write_polar_stereographic_longitude_grid
 from conftest import make_adaguc_env, update_db
 
 ADAGUC_PATH = os.environ["ADAGUC_PATH"]
@@ -1024,3 +1025,41 @@ class TestWCS:
         assert len(np.unique(world)) > 2
         assert np.array_equal(values("180,-90,540,90"), world)
         assert np.array_equal(values("0,-90,360,90"), np.roll(world, -36, axis=1))
+
+    def test_WCSGetCoverage_bbox_beyond_180_degrees_of_polar_stereographic_grid(self):
+        """
+        The same for a grid that needs reprojection and that the dateline runs through: a bbox from 0 to 360 gives the
+        two halves of the world swapped. The cells at the dateline are drawn at both edges of the world, and not as a
+        stripe along a whole latitude.
+        """
+        AdagucTestTools().cleanTempDir()
+        filename = "test_WCSGetCoverage_bbox_beyond_180_degrees_of_polar_stereographic_grid.nc"
+        write_polar_stereographic_longitude_grid(self.testresultspath + filename)
+
+        def values(bbox: str):
+            # The autoresource configuration also reads files from tests/testresults
+            status, data, _ = AdagucTestTools().runADAGUCServer(
+                f"source=TestWCS/{filename}&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=longitude&CRS=EPSG%3A4326"
+                f"&FORMAT=NetCDF4&BBOX={bbox}&WIDTH=360&HEIGHT=20",
+                env=self.env,
+            )
+            assert status == 0
+            with Dataset("filename.nc", memory=data) as dataset:
+                variable = dataset.variables["longitude"]
+                return np.ma.masked_invalid(np.squeeze(variable[:])), np.array(dataset.variables[variable.dimensions[-1]][:])
+
+        def assert_pixels_have_their_own_longitude(pixels, x):
+            assert pixels.shape == (20, 360)
+            # Also the cells that the dateline runs through are drawn, on both sides of the world
+            assert pixels.count() == pixels.size
+            difference = np.ma.filled(np.abs((pixels - x[np.newaxis, :] + 180) % 360 - 180), 0)
+            wrong = np.argwhere(difference > 15)
+            assert (
+                len(wrong) == 0
+            ), f"{len(wrong)} of {pixels.size} pixels do not have their own longitude, the first at row {wrong[0][0]}, longitude {x[wrong[0][1]]:g}: {pixels[tuple(wrong[0])]:g}"
+
+        world, world_x = values("-180,65,180,85")
+        assert_pixels_have_their_own_longitude(world, world_x)
+        beyond, beyond_x = values("0,65,360,85")
+        assert_pixels_have_their_own_longitude(beyond, beyond_x)
+        assert np.array_equal(beyond.filled(-9999), np.roll(world.filled(-9999), -180, axis=1))
