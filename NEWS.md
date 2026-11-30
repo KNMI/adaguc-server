@@ -3,7 +3,7 @@
 - Fixed requests without reprojection for fewer pixels than the data has cells (WCS, EDR cube with `crs=native`, zoomed out WMS): every pixel gets the source cell at its centre.
 - Fixed WCS GetCoverage as NetCDF (and the EDR cube) with several time steps and levels: values could be at the wrong time and level, depending on the order of the dimensions in the file.
 - Fixed WCS GetCoverage (and the EDR cube) for a bbox beyond 180 degrees east or west, or beyond the edge of the world in Mercator: that part had no values.
-- Fixed tile creation with `optimizeextent="true"`: it crashed or wrote empty tiles, and missed cells at the date line and at the edge of a satellite disk.
+- Fixed tile creation with `optimizeextent="true"`: it crashed or wrote empty tiles.
 - Fixed contour lines on flat data that is exactly a contour level (small dashes and loops), and missing contour lines for data without `_FillValue`.
 - Faster WCS, EDR cube and WMS requests that need no reprojection.
 - WCS GetCoverage with `WIDTH=1&HEIGHT=1` returns one cell.

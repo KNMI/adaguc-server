@@ -1,153 +1,173 @@
-#include <algorithm>
-#include <cmath>
-#include <vector>
 #include <Types/GeoParameters.h>
 #include <CImageWarper.h>
+#include "CCDFObject.h"
 #include "CDebugger.h"
-#include "utils/projectionUtils.h"
+#include "CImageWarper.h"
+#include "Types/CPointTypes.h"
 
 static const bool GenericDataWarper_DEBUG = false;
 
-static const int SAMPLE_INTERVALS = 32; // The destination grid is sampled at this many intervals in x and y
-static const int MARGIN_CELLS = 2;      // Cells added at each side of the extent
-
-/**
- * Finds the part of the source grid that a destination grid needs: [first column, first row, column after the last, row after the
- * last]. It is empty when the destination grid lies next to the source grid, and -1,-1,-1,-1 when no position of the destination
- * grid has a place in the projection of the source grid.
- *
- * A sample of positions of the destination grid is projected to the source grid, which divides it in patches. The extent is the box
- * around the patches that touch the source grid, each enlarged by how much it bends between the positions. It is the whole grid when
- * a position has no place in the projection of the source grid.
- */
 int gdwFindPixelExtent(int *PXExtentBasedOnSource, GeoParameters &sourceGeoParams, GeoParameters &destGeoParams, CImageWarper *warper) {
-  const int sourceWidth = sourceGeoParams.width;
-  const int sourceHeight = sourceGeoParams.height;
+  int sourceDataWidth = sourceGeoParams.width;
+  int sourceDataHeight = sourceGeoParams.height;
 
-  auto setExtent = [PXExtentBasedOnSource](int firstColumn, int firstRow, int columnAfterLast, int rowAfterLast) {
-    PXExtentBasedOnSource[0] = firstColumn;
-    PXExtentBasedOnSource[1] = firstRow;
-    PXExtentBasedOnSource[2] = columnAfterLast;
-    PXExtentBasedOnSource[3] = rowAfterLast;
-    if (GenericDataWarper_DEBUG) {
-      CDBDebug("PXExtentBasedOnSource = [%d,%d,%d,%d]", firstColumn, firstRow, columnAfterLast, rowAfterLast);
-    }
-    return 0;
-  };
+  PXExtentBasedOnSource[0] = 0;
+  PXExtentBasedOnSource[1] = 0;
+  PXExtentBasedOnSource[2] = sourceDataWidth;
+  PXExtentBasedOnSource[3] = sourceDataHeight;
 
-  const double sourceOriginX = sourceGeoParams.bbox.left;
-  const double sourceOriginY = sourceGeoParams.bbox.top;
-  const double sourceSpanX = sourceGeoParams.bbox.right - sourceGeoParams.bbox.left;
-  const double sourceSpanY = sourceGeoParams.bbox.bottom - sourceGeoParams.bbox.top;
-  if (sourceWidth <= 0 || sourceHeight <= 0 || destGeoParams.width <= 0 || destGeoParams.height <= 0 || sourceSpanX == 0 || sourceSpanY == 0) {
-    return setExtent(-1, -1, -1, -1);
-  }
+  PXExtentBasedOnSource[0] = -1;
+  PXExtentBasedOnSource[1] = -1;
+  PXExtentBasedOnSource[2] = -1;
+  PXExtentBasedOnSource[3] = -1;
 
-  // Positions spread over the bbox of the destination grid
-  const int intervalsX = std::min(destGeoParams.width, SAMPLE_INTERVALS);
-  const int intervalsY = std::min(destGeoParams.height, SAMPLE_INTERVALS);
-  const int columns = intervalsX + 1, rows = intervalsY + 1;
-  const size_t count = size_t(columns) * rows;
-  std::vector<double> x(count), y(count);
-  for (int j = 0; j < rows; j++) {
-    for (int i = 0; i < columns; i++) {
-      x[size_t(j) * columns + i] = destGeoParams.bbox.left + (destGeoParams.bbox.right - destGeoParams.bbox.left) * i / intervalsX;
-      y[size_t(j) * columns + i] = destGeoParams.bbox.top + (destGeoParams.bbox.bottom - destGeoParams.bbox.top) * j / intervalsY;
-    }
-  }
+  double dfSourceW = double(sourceGeoParams.width);
+  double dfSourceH = double(sourceGeoParams.height);
 
-  // To the projection of the source grid: a position without a place there is not finite afterwards
-  if (warper->isProjectionRequired()) {
-    proj_trans_generic(warper->projSourceToDest, PJ_INV, x.data(), sizeof(double), count, y.data(), sizeof(double), count, nullptr, 0, 0, nullptr, 0, 0);
-  }
+  int imageHeight = destGeoParams.height;
+  int imageWidth = destGeoParams.width;
+  double dfDestW = double(destGeoParams.width);
+  double dfDestH = double(destGeoParams.height);
 
-  // To columns and rows of the source grid, as doubles: a position can be too far away for an integer
-  size_t found = 0;
-  for (size_t p = 0; p < count; p++) {
-    if (!std::isfinite(x[p]) || !std::isfinite(y[p])) continue;
-    x[p] = (x[p] - sourceOriginX) / sourceSpanX * sourceWidth;
-    y[p] = (y[p] - sourceOriginY) / sourceSpanY * sourceHeight;
-    found++;
-  }
-  if (found == 0) {
-    return setExtent(-1, -1, -1, -1);
-  }
-  if (found < count) {
-    // Next to a position without a place the source grid can be used up to its edge
-    return setExtent(0, 0, sourceWidth, sourceHeight);
-  }
+  int lowerIndex = 1, higherIndex = 3;
 
-  // How much the columns and rows bend at each position: the difference with a straight line through the positions next to it
-  std::vector<double> bendX(count, 0.0), bendY(count, 0.0);
-  auto bend = [&x, &y, &bendX, &bendY](size_t before, size_t middle, size_t after) {
-    bendX[middle] = std::max(bendX[middle], std::fabs(x[before] - 2 * x[middle] + x[after]));
-    bendY[middle] = std::max(bendY[middle], std::fabs(y[before] - 2 * y[middle] + y[after]));
-  };
-  for (int j = 0; j < rows; j++) {
-    for (int i = 1; i < columns - 1; i++) {
-      size_t p = size_t(j) * columns + i;
-      bend(p - 1, p, p + 1);
-    }
-  }
-  for (int j = 1; j < rows - 1; j++) {
-    for (int i = 0; i < columns; i++) {
-      size_t p = size_t(j) * columns + i;
-      bend(p - columns, p, p + columns);
-    }
-  }
+  double dfSourceExtW = sourceGeoParams.bbox.span().x;
+  ;
+  double dfSourceOrigX = sourceGeoParams.bbox.left;
+  double dfSourceExtH = (sourceGeoParams.bbox.get(lowerIndex) - sourceGeoParams.bbox.get(higherIndex));
+  double dfSourceOrigY = sourceGeoParams.bbox.get(higherIndex);
 
-  // A source grid in longitude and latitude beyond 180 degrees, like 0 to 360: longitudes are found between -180 and 180
-  bool wholeWidth = isLonLatProjection(sourceGeoParams.crs) && (std::max(sourceGeoParams.bbox.left, sourceGeoParams.bbox.right) > 180.0 + 1e-9 ||
-                                                                 std::min(sourceGeoParams.bbox.left, sourceGeoParams.bbox.right) < -180.0 - 1e-9);
+  double dfDestExtW = destGeoParams.bbox.right - destGeoParams.bbox.left;
+  double dfDestExtH = destGeoParams.bbox.bottom - destGeoParams.bbox.top;
+  double dfDestOrigX = destGeoParams.bbox.left;
+  double dfDestOrigY = destGeoParams.bbox.top;
 
-  // The box around the patches that touch the source grid, each enlarged by its bend and the margin
-  const double noBend = 1e-3;
-  bool touches = false;
-  double minX = 0, maxX = 0, minY = 0, maxY = 0;
-  for (int j = 0; j < rows - 1; j++) {
-    for (int i = 0; i < columns - 1; i++) {
-      const size_t corners[4] = {size_t(j) * columns + i, size_t(j) * columns + i + 1, size_t(j + 1) * columns + i, size_t(j + 1) * columns + i + 1};
-      double patchMinX = x[corners[0]], patchMaxX = x[corners[0]], patchMinY = y[corners[0]], patchMaxY = y[corners[0]];
-      double patchBendX = 0, patchBendY = 0;
-      for (size_t corner : corners) {
-        patchMinX = std::min(patchMinX, x[corner]);
-        patchMaxX = std::max(patchMaxX, x[corner]);
-        patchMinY = std::min(patchMinY, y[corner]);
-        patchMaxY = std::max(patchMaxY, y[corner]);
-        patchBendX = std::max(patchBendX, bendX[corner]);
-        patchBendY = std::max(patchBendY, bendY[corner]);
+  int startX = 0;
+  int startY = 0;
+  int stopX = imageWidth;
+  int stopY = imageHeight;
+  bool firstExtent = true;
+  bool needsProjection = warper->isProjectionRequired();
+  bool OK = false;
+  bool transFormationRequired = false;
+  bool fullScan = false;
+
+  while (OK == false) {
+    OK = true;
+
+    bool attemptToContintue = true;
+
+    int incY = double(imageHeight) / 16 + 0.5;
+    int incX = double(imageWidth) / 16 + 0.5;
+    if (incY < 1) incY = 1;
+    if (incX < 1) incX = 1;
+
+    if (attemptToContintue) {
+      for (int y = startY; y < stopY + incY && OK; y = y + incY) {
+        for (int x = startX; x < stopX + incX && OK; x = x + incX) {
+          if (x == startX || y == startY || x == stopX || y == stopY || fullScan == true || true) {
+            double destCoordX, destCoordY;
+            destCoordX = (double(x) / dfDestW) * dfDestExtW + dfDestOrigX;
+            destCoordY = (double(y) / dfDestH) * dfDestExtH + dfDestOrigY;
+
+            bool skip = false;
+            double px = destCoordX, py = destCoordY;
+            if (needsProjection) {
+              if (warper->isProjectionRequired()) {
+                if (proj_trans_generic(warper->projSourceToDest, PJ_INV, &px, sizeof(double), 1, &py, sizeof(double), 1, nullptr, 0, 0, nullptr, 0, 0) != 1) {
+                  skip = true;
+                  CDBDebug("skip %f %f", px, py);
+                }
+              }
+            }
+
+            double sourcePixelX = ((px - dfSourceOrigX) / dfSourceExtW) * dfSourceW;
+            double sourcePixelY = ((py - dfSourceOrigY) / dfSourceExtH) * dfSourceH;
+
+            if (!skip && px == px && py == py && px != -INFINITY && px != INFINITY && py != -INFINITY && py != INFINITY) {
+              transFormationRequired = true;
+
+              if (sourcePixelX == sourcePixelX && sourcePixelY == sourcePixelY && sourcePixelX != -INFINITY && sourcePixelX != INFINITY && sourcePixelY != -INFINITY && sourcePixelY != INFINITY) {
+
+                if (firstExtent) {
+                  PXExtentBasedOnSource[0] = int(sourcePixelX);
+                  PXExtentBasedOnSource[1] = int(sourcePixelY);
+                  PXExtentBasedOnSource[2] = int(sourcePixelX);
+                  PXExtentBasedOnSource[3] = int(sourcePixelY);
+                  firstExtent = false;
+                } else {
+                  if (sourcePixelX < PXExtentBasedOnSource[0]) PXExtentBasedOnSource[0] = sourcePixelX;
+                  if (sourcePixelX > PXExtentBasedOnSource[2]) PXExtentBasedOnSource[2] = sourcePixelX;
+                  if (sourcePixelY < PXExtentBasedOnSource[1]) {
+                    PXExtentBasedOnSource[1] = sourcePixelY;
+                  }
+                  if (sourcePixelY > PXExtentBasedOnSource[3]) {
+                    PXExtentBasedOnSource[3] = sourcePixelY;
+                  }
+                }
+              }
+
+            } else {
+
+              if (OK == true && fullScan == false) {
+                OK = false;
+                fullScan = true;
+              }
+            }
+          }
+        }
       }
-      const double marginX = MARGIN_CELLS + (patchBendX > noBend ? std::ceil(patchBendX) : 0);
-      const double marginY = MARGIN_CELLS + (patchBendY > noBend ? std::ceil(patchBendY) : 0);
-      patchMinX = std::floor(patchMinX) - marginX;
-      patchMaxX = std::floor(patchMaxX) + 1 + marginX;
-      patchMinY = std::floor(patchMinY) - marginY;
-      patchMaxY = std::floor(patchMaxY) + 1 + marginY;
-      bool touchesColumns = wholeWidth || (patchMaxX > 0 && patchMinX < sourceWidth);
-      if (!touchesColumns || patchMaxY <= 0 || patchMinY >= sourceHeight) continue;
-      if (!touches) {
-        minX = patchMinX;
-        maxX = patchMaxX;
-        minY = patchMinY;
-        maxY = patchMaxY;
-        touches = true;
-      }
-      minX = std::min(minX, patchMinX);
-      maxX = std::max(maxX, patchMaxX);
-      minY = std::min(minY, patchMinY);
-      maxY = std::max(maxY, patchMaxY);
+
+      if (OK == true && fullScan == true) break;
     }
   }
-  if (!touches) {
-    return setExtent(0, 0, 0, 0);
+
+  if (GenericDataWarper_DEBUG) {
+    CDBDebug("PXExtentBasedOnSource = [%d,%d,%d,%d]", PXExtentBasedOnSource[0], PXExtentBasedOnSource[1], PXExtentBasedOnSource[2], PXExtentBasedOnSource[3]);
+  }
+  if (PXExtentBasedOnSource[1] > PXExtentBasedOnSource[3]) {
+    std::swap(PXExtentBasedOnSource[1], PXExtentBasedOnSource[3]);
+  }
+  if (PXExtentBasedOnSource[0] > PXExtentBasedOnSource[2]) {
+    std::swap(PXExtentBasedOnSource[0], PXExtentBasedOnSource[2]);
+  }
+  PXExtentBasedOnSource[2] += 1;
+  PXExtentBasedOnSource[3] += 1;
+
+  if (GenericDataWarper_DEBUG) {
+    CDBDebug("PXExtentBasedOnSource = [%d,%d,%d,%d]", PXExtentBasedOnSource[0], PXExtentBasedOnSource[1], PXExtentBasedOnSource[2], PXExtentBasedOnSource[3]);
   }
 
-  auto within = [](double value, int size) { return int(std::min(std::max(value, 0.0), double(size))); };
-  int firstColumn = within(minX, sourceWidth), columnAfterLast = within(maxX, sourceWidth);
-  int firstRow = within(minY, sourceHeight), rowAfterLast = within(maxY, sourceHeight);
-  if (wholeWidth) {
-    firstColumn = 0;
-    columnAfterLast = sourceWidth;
+  if (PXExtentBasedOnSource[0] < 0) {
+    PXExtentBasedOnSource[0] = 0;
   }
-  return setExtent(firstColumn, firstRow, columnAfterLast, rowAfterLast);
+  if (PXExtentBasedOnSource[0] >= sourceDataWidth) {
+    PXExtentBasedOnSource[0] = sourceDataWidth;
+  }
+  if (PXExtentBasedOnSource[2] < 0) {
+    PXExtentBasedOnSource[2] = 0;
+  }
+  if (PXExtentBasedOnSource[2] >= sourceDataWidth) {
+    PXExtentBasedOnSource[2] = sourceDataWidth;
+  }
+  if (PXExtentBasedOnSource[1] < 0) {
+    PXExtentBasedOnSource[1] = 0;
+  }
+  if (PXExtentBasedOnSource[1] >= sourceDataHeight) {
+    PXExtentBasedOnSource[1] = sourceDataHeight;
+  }
+  if (PXExtentBasedOnSource[3] < 0) {
+    PXExtentBasedOnSource[3] = 0;
+  }
+  if (PXExtentBasedOnSource[3] >= sourceDataHeight) {
+    PXExtentBasedOnSource[3] = sourceDataHeight;
+  }
+  if (transFormationRequired == false) {
+    PXExtentBasedOnSource[0] = -1;
+    PXExtentBasedOnSource[1] = -1;
+    PXExtentBasedOnSource[2] = -1;
+    PXExtentBasedOnSource[3] = -1;
+  }
+
+  return 0;
 }
