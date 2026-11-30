@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cfloat>
 #include <algorithm>
+#include <vector>
 #include "CImageWarper.h"
 #include "Types/GeoParameters.h"
 #include "CDebugger.h"
@@ -115,47 +116,67 @@ void linearTransformGrid(GDWState &warperState, bool useHalfCellOffset, CImageWa
   bool yDirPositive = span.y > 0;
   bool xDirPositive = span.x > 0;
   StopWatch_Measure("linearTransformGrid: start drawing pixelspan %dx%d", pixelspan.span().x, pixelspan.span().y);
+
+  // The destination pixels of each source column and row, calculated once instead of for every cell
+  struct DestRange {
+    int start, end;         // The destination pixels start..end-1 of the cell
+    int drawStart, drawEnd; // The part of them inside the destination grid
+    bool skip;
+  };
+  auto destRanges = [](int first, int last, double cellOffset, double scale, double offset, int margin, int destSize, int destGridSize) {
+    int count = std::max(0, last - first);
+    // The upper edge of a cell is the same number as the lower edge of the next, so that their pixels join
+    std::vector<double> edges(count + 1);
+    for (int j = 0; j <= count; j++) edges[j] = (first + j + cellOffset) * scale + offset;
+    std::vector<DestRange> ranges(count);
+    for (int j = 0; j < count; j++) {
+      int s1, s2;
+      bool skip;
+      if (std::fabs(scale) < 1) {
+        // A cell smaller than a pixel is drawn only in the pixel whose centre it contains: nearest neighbour, in any storage order
+        s1 = (int)std::ceil(std::min(edges[j], edges[j + 1]) - 0.5);
+        s2 = s1 + 1;
+        skip = !(s1 + 0.5 < std::max(edges[j], edges[j + 1]));
+      } else {
+        s1 = std::floor(edges[j] + 0.5);
+        s2 = std::floor(edges[j + 1] + 0.5);
+        skip = (s1 < -margin && s2 < -margin) || (s1 >= destSize + margin && s2 >= destSize + margin);
+        if (s1 > s2) std::swap(s1, s2);
+        if (s2 == s1) s2++;
+      }
+      ranges[j] = {.start = s1, .end = s2, .drawStart = std::max(s1, 0), .drawEnd = std::min(s2, destGridSize), .skip = skip};
+      if (ranges[j].drawStart >= ranges[j].drawEnd) ranges[j].skip = true;
+    }
+    return ranges;
+  };
+  auto columns = destRanges(pixelspan.left, pixelspan.right, halfCell, xScale, xOffset, sxw, destGeoParams.width, warperState.destGridWidth);
+  auto rows = destRanges(pixelspan.bottom, pixelspan.top, -halfCell, yScale, yOffset, syh, destGeoParams.height, warperState.destGridHeight); // Y is inverted
+  std::vector<int> drawnColumns;
+  for (int x = pixelspan.left; x < pixelspan.right; x++) {
+    if (!columns[x - pixelspan.left].skip && x >= 0 && x < warperState.sourceGridWidth) drawnColumns.push_back(x);
+  }
+
   for (int y = pixelspan.bottom; y < pixelspan.top; y++) {
-    for (int x = pixelspan.left; x < pixelspan.right; x++) {
-      double dfx = x + halfCell;
-      double dfy = y - halfCell; // Y is inverted
-      double xRound = dfx * xScale + xOffset;
-      double yRound = dfy * yScale + yOffset;
-      int sx1 = std::floor(xRound + 0.5);
-      int sx2 = std::floor(xRound + xScale + 0.5);
-      int sy1 = std::floor(yRound + 0.5);
-      int sy2 = std::floor(yRound + yScale + 0.5);
+    const DestRange &row = rows[y - pixelspan.bottom];
+    int sourceIndexY = sourceGeoParams.height - 1 - y;
+    if (row.skip || sourceIndexY < 0 || sourceIndexY >= warperState.sourceGridHeight) {
+      continue;
+    }
+    double h = double(row.end - row.start);
+    warperState.sourceIndexY = sourceIndexY;
+    const T *sourceRow = ((T *)warperState.sourceGrid) + (size_t)warperState.sourceIndexY * sourceGeoParams.width;
 
-      if ((sx1 < -sxw && sx2 < -sxw) || (sy1 < -syh && sy2 < -syh) || (sx1 >= destGeoParams.width + sxw && sx2 >= destGeoParams.width + sxw) ||
-          (sy1 >= destGeoParams.height + syh && sy2 >= destGeoParams.height + syh)) {
-        continue;
-      }
-
+    for (int x: drawnColumns) {
+      const DestRange &column = columns[x - pixelspan.left];
+      double w = double(column.end - column.start);
       warperState.sourceIndexX = x;
-      warperState.sourceIndexY = sourceGeoParams.height - 1 - y;
-      if (warperState.sourceIndexX < 0 || warperState.sourceIndexY < 0 || warperState.sourceIndexX >= warperState.sourceGridWidth || warperState.sourceIndexY >= warperState.sourceGridHeight) {
-        continue;
-      }
-      if (sx1 > sx2) {
-        std::swap(sx1, sx2);
-      }
-      if (sy1 > sy2) {
-        std::swap(sy1, sy2);
-      }
-      if (sy2 == sy1) sy2++;
-      if (sx2 == sx1) sx2++;
+      T value = sourceRow[x];
 
-      double h = double(sy2 - sy1);
-      double w = double(sx2 - sx1);
-      T value = ((T *)warperState.sourceGrid)[warperState.sourceIndexX + (warperState.sourceIndexY) * sourceGeoParams.width];
-
-      for (int sjy = sy1; sjy < sy2; sjy++) {
-        for (int sjx = sx1; sjx < sx2; sjx++) {
-          if (sjx >= 0 && sjy >= 0 && sjx < warperState.destGridWidth && sjy < warperState.destGridHeight) {
-            warperState.sourceTileDy = yDirPositive ? (sjy - sy1) / h : ((sy2 - sjy) / h);
-            warperState.sourceTileDx = xDirPositive ? (sjx - sx1) / w : (sx2 - sjx) / w;
-            drawFunction(sjx, sjy, value, warperState);
-          }
+      for (int sjy = row.drawStart; sjy < row.drawEnd; sjy++) {
+        for (int sjx = column.drawStart; sjx < column.drawEnd; sjx++) {
+          warperState.sourceTileDy = yDirPositive ? (sjy - row.start) / h : ((row.end - sjy) / h);
+          warperState.sourceTileDx = xDirPositive ? (sjx - column.start) / w : (column.end - sjx) / w;
+          drawFunction(sjx, sjy, value, warperState);
         }
       }
     }

@@ -20,8 +20,42 @@
 #include "Types/GeoParameters.h"
 #include "CCDFNetCDFIO.h"
 #include "CTime.h"
+#include <algorithm>
+#include "utils/projectionUtils.h"
+#include <vector>
 
 static const bool CNetCDFDataWriter_DEBUG = false;
+
+// Frees the x and y coordinates of a part of the grid when it goes out of scope, so the next reader loads those of the whole grid
+struct AxesOfExtent {
+  CDataSource *dataSource = nullptr;
+  ~AxesOfExtent() {
+    if (dataSource != nullptr && dataSource->varX != nullptr && dataSource->varY != nullptr) {
+      dataSource->varX->freeData();
+      dataSource->varY->freeData();
+    }
+  }
+};
+
+// A bbox in longitude/latitude or Mercator can reach beyond 180 degrees east or west, where the world repeats. Returns the shifts
+// of the bbox, in whole worlds, for which it lies partly in the first world.
+static std::vector<double> getWorldShifts(const std::string &destinationProj4, const f8box &bbox, CImageWarper &warper) {
+  double world = 0;
+  if (isLonLatProjection(destinationProj4)) {
+    world = 360;
+  } else if (isMercatorProjection(destinationProj4)) {
+    double x0 = 0, x1 = 1, y0 = 0, y1 = 0;
+    if (warper.reprojfromLatLon(x0, y0) == 0 && warper.reprojfromLatLon(x1, y1) == 0) world = 360 * (x1 - x0);
+  }
+  std::vector<double> shifts;
+  if (!(world > 0) || !std::isfinite(world)) return shifts;
+  const double left = std::min(bbox.left, bbox.right), right = std::max(bbox.left, bbox.right);
+  const double edge = world / 2 - 1e-9 * world; // A bbox that ends at the edge of the world is not in the next one
+  for (int times : {-2, -1, 1, 2}) {
+    if (left + times * world < edge && right + times * world > -edge) shifts.push_back(times * world);
+  }
+  return shifts;
+}
 
 void CNetCDFDataWriter::createProjectionVariables(CDFObject *cdfObject, int width, int height, double *bbox) {
   bool isProjected = true;
@@ -200,7 +234,7 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
       }
 
       /* CRS is provided, but not RESX+RESY or HEIGHT+WIDTH, calculate here */
-      if (srvParam->dfResX == 0 && srvParam->dfResY == 0 && srvParam->geoParams.width == 1 && srvParam->geoParams.height == 1) {
+      if (srvParam->dfResX == 0 && srvParam->dfResY == 0 && !srvParam->dFound_WidthOrHeight) {
         CDBDebug("CRS is provided, but not RESX+RESY or HEIGHT+WIDTH, calculate it");
         CImageWarper warper;
         dataSource->srvParams = this->srvParam;
@@ -483,14 +517,14 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
     destVar->setType(sourceVar->getType());
     size_t varSize = 1;
     for (size_t i = 0; i < sourceVar->dimensionlinks.size(); i++) {
-      CDF::Dimension *d = destCDFObject->getDimensionNE(sourceVar->dimensionlinks[i]->name.c_str());
-      if (d == NULL) {
-        if (i == (sourceVar->dimensionlinks.size() - 1) - 0) {
-          d = projectionDimX;
-        }
-        if (i == (sourceVar->dimensionlinks.size() - 1) - 1) {
-          d = projectionDimY;
-        }
+      // The last two dimensions are y and x, as addData writes them
+      CDF::Dimension *d = NULL;
+      if (i == (sourceVar->dimensionlinks.size() - 1) - 0) {
+        d = projectionDimX;
+      } else if (i == (sourceVar->dimensionlinks.size() - 1) - 1) {
+        d = projectionDimY;
+      } else {
+        d = destCDFObject->getDimensionNE(sourceVar->dimensionlinks[i]->name.c_str());
       }
       if (d == NULL) {
         CDBError("Unable to add dimension nr %lu, name[%s]", i, sourceVar->dimensionlinks[i]->name.c_str());
@@ -510,8 +544,17 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
 
       varSize *= d->getSize();
     }
-    if (dataSource->swapXYDimensions) {
-      std::swap(destVar->dimensionlinks[0], destVar->dimensionlinks[1]);
+
+    // addData writes the steps in the order of the required dimensions, so the variable needs its dimensions in that order
+    if (destVar->dimensionlinks.size() > 2) {
+      auto placeInRequiredDims = [dataSource](const CDF::Dimension *dimension) {
+        for (size_t d = 0; d < dataSource->requiredDims.size(); d++) {
+          if (dataSource->requiredDims[d].netCDFDimName == dimension->name) return (int)d;
+        }
+        return -1;
+      };
+      std::stable_sort(destVar->dimensionlinks.begin(), destVar->dimensionlinks.end() - 2,
+                       [&placeInRequiredDims](const CDF::Dimension *a, const CDF::Dimension *b) { return placeInRequiredDims(a) < placeInRequiredDims(b); });
     }
 
     if (CNetCDFDataWriter_DEBUG) {
@@ -609,7 +652,9 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
     }
     GeoParameters sourceGeo;
 
+    std::vector<double> worldShifts = getWorldShifts(srvParamGridProj4Params, srvParam->geoParams.bbox, warper);
     bool usePixelExtent = false;
+    AxesOfExtent axesOfExtent;
     bool optimizeExtentForTiles = false;
     if (dataSource->cfgLayer->TileSettings.size() == 1 && !dataSource->cfgLayer->TileSettings[0].attr.optimizeextent.empty()) {
       if (dataSource->cfgLayer->TileSettings[0].attr.optimizeextent == "true") {
@@ -617,7 +662,8 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       }
     }
 
-    if (optimizeExtentForTiles) {
+    // Not for a grid that is put in the order of -180 to 180 after it is read
+    if (optimizeExtentForTiles && dataSource->useLonTransformation == -1) {
       usePixelExtent = true;
     }
 
@@ -645,19 +691,16 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       if (verbose) {
         CDBDebug("Opening extent [%d, %d, %d, %d]", PXExtentBasedOnSource[0], PXExtentBasedOnSource[1], PXExtentBasedOnSource[2], PXExtentBasedOnSource[3]);
       }
+      axesOfExtent.dataSource = dataSource;
       status = reader.openExtent(dataSource, CNETCDFREADER_MODE_OPEN_EXTENT, PXExtentBasedOnSource);
 
-      /* Check if there is any data in the found grid */
-      if (dataSource->statistics == NULL) {
-        dataSource->statistics = new Statistics();
-        dataSource->statistics->calculate(dataSource);
+      /* Check if there is any data in the found grid. Not kept in the data source: these are statistics of a part of the grid. */
+      Statistics extentStatistics;
+      extentStatistics.calculate(dataSource);
+      if (verbose) {
+        CDBDebug("min %f, max %f samples %lu", extentStatistics.min, extentStatistics.max, extentStatistics.getNumSamples());
       }
-      if (dataSource->statistics != NULL) {
-        if (verbose) {
-          CDBDebug("min %f, max %f samples %lu", dataSource->statistics->min, dataSource->statistics->max, dataSource->statistics->getNumSamples());
-        }
-        if (dataSource->statistics->getNumSamples() == 0) return 1;
-      }
+      if (extentStatistics.getNumSamples() == 0) return 1;
     } else {
       if (verbose) {
         CDBDebug("Reading datafield");
@@ -931,12 +974,23 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       if (drawFunctionMode == CNetCDFDataWriter_NEAREST) {
         GDWArgs args = {.warper = &warper, .sourceData = sourceData, .sourceGeoParams = sourceGeo, .destGeoParams = srvParam->geoParams};
         auto dataType = variable->getType();
-
+        auto renderNearest = [&settings, dataType](GenericDataWarper &dataWarper, GDWArgs &renderArgs) {
 #define RENDER(CDFTYPE, CPPTYPE)                                                                                                                                                                       \
   if (dataType == CDFTYPE)                                                                                                                                                                             \
-    genericDataWarper->render<CPPTYPE>(args, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_nearest<CPPTYPE>(x, y, val, warperState, settings); });
-        ENUMERATE_OVER_CDFTYPES(RENDER)
+    dataWarper.render<CPPTYPE>(renderArgs, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_nearest<CPPTYPE>(x, y, val, warperState, settings); });
+          ENUMERATE_OVER_CDFTYPES(RENDER)
 #undef RENDER
+        };
+        renderNearest(*genericDataWarper, args);
+
+        // Draw the source grid again where the world repeats. Each shift needs its own warper, which keeps one projection grid.
+        for (double shift : worldShifts) {
+          GDWArgs shiftedArgs = args;
+          shiftedArgs.destGeoParams.bbox.left += shift;
+          shiftedArgs.destGeoParams.bbox.right += shift;
+          GenericDataWarper shiftedDataWarper;
+          renderNearest(shiftedDataWarper, shiftedArgs);
+        }
       }
 
       if (drawFunctionMode == CNetCDFDataWriter_AVG_RGB) {

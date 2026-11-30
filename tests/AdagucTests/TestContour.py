@@ -152,3 +152,44 @@ class TestContour:
             f"&{tail}",
             tolerance="antialiasing",  # contour labels and legend text
         )
+
+    def test_contour_of_data_without_fillvalue(self):
+        """
+        Data without a _FillValue has no nodata value: cells with value 0 are data, and every request gives the same image.
+        """
+        env = make_adaguc_env("adaguc.tests.cacheheader.xml", self.testresultspath, self.expectedoutputsspath)
+        update_db(env)
+        query = (
+            "DATASET=adaguc.tests.cacheheader&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=data&STYLES=testdata%2Fgeneric"
+            "&WIDTH=360&HEIGHT=180&CRS=EPSG%3A4326&BBOX=-90,-180,90,180&FORMAT=image/png&TRANSPARENT=TRUE"
+            "&time=2017-01-01T00:25:00Z&DIM_member=member3&elevation=5000"
+        )
+        run_adaguc_and_compare_image(env, "test_contour_of_data_without_fillvalue.png", query, tolerance="antialiasing")
+        _, first, _ = AdagucTestTools().runADAGUCServer(query, env=env)
+        for _ in range(8):
+            status, data, _ = AdagucTestTools().runADAGUCServer(query, env=env)
+            assert status == 0
+            assert data == first
+
+    @pytest.mark.parametrize(
+        ("layer", "style"),
+        [
+            ("pressure", "pressure_contour"),
+            ("pressure_packed", "pressure_contour"),
+            ("pressure", "pressure_contour_smooth"),
+        ],
+    )
+    def test_contour_of_a_flat_field_at_a_contour_level(self, layer: str, style: str):
+        """
+        A flat area of exactly 237.0 hPa, which is a contour level, has no contour lines. See data/datasets/contour_plateau.
+        """
+        env = make_adaguc_env("adaguc.tests.contourplateau.xml", self.testresultspath, self.expectedoutputsspath)
+        update_db(env)
+        run_adaguc_and_compare_image(
+            env,
+            f"test_contour_of_a_flat_field_at_a_contour_level_{layer}_{style}.png",
+            "DATASET=adaguc.tests.contourplateau&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap"
+            f"&LAYERS={layer}&STYLES={style}&WIDTH=740&HEIGHT=700&CRS=EPSG%3A3857"
+            "&BBOX=-6500000,6800000,900000,13800000&FORMAT=image/png&TRANSPARENT=FALSE&BGCOLOR=0xFFFFFF",
+            tolerance="antialiasing",
+        )

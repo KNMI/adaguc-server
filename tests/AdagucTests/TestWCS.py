@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import netCDF4
 import numpy as np
+import pytest
 from netCDF4 import Dataset
 from PIL import Image, TiffImagePlugin
 from adaguc.AdagucTestTools import AdagucTestTools
@@ -76,6 +77,76 @@ def read_geotiff(data: bytes):
 def read_source_values(filename: str, variable: str):
     with Dataset(f"{ADAGUC_PATH}/data/datasets/{filename}") as dataset:
         return np.array(dataset.variables[variable][:])
+
+
+CELL_NUMBER_GRID_CELLS = 60
+CELL_NUMBER_GRID_CELLSIZE = 0.1
+
+
+def write_cell_number_grid(path: str, x_ascending: bool, y_ascending: bool):
+    """
+    Writes a lat/lon grid of 60 x 60 cells of 0.1 degree, from 0 to 6 degrees. Every cell holds row * 1000 + column
+    (row 0 is the most southern, column 0 the most western), whatever the order in which x and y are stored.
+    """
+    centres = (np.arange(CELL_NUMBER_GRID_CELLS) + 0.5) * CELL_NUMBER_GRID_CELLSIZE
+    x, y = centres, centres
+    rows, columns = np.meshgrid(np.arange(CELL_NUMBER_GRID_CELLS), np.arange(CELL_NUMBER_GRID_CELLS), indexing="ij")
+    cells = (rows * 1000 + columns).astype("f4")
+    if not x_ascending:
+        x, cells = x[::-1], cells[:, ::-1]
+    if not y_ascending:
+        y, cells = y[::-1], cells[::-1, :]
+    with Dataset(path, "w") as dataset:
+        dataset.createDimension("lon", len(x))
+        dataset.createDimension("lat", len(y))
+        dataset.createDimension("time", 1)
+        lon = dataset.createVariable("lon", "f8", ("lon",))
+        lon.standard_name = "longitude"
+        lon.units = "degrees_east"
+        lon[:] = x
+        lat = dataset.createVariable("lat", "f8", ("lat",))
+        lat.standard_name = "latitude"
+        lat.units = "degrees_north"
+        lat[:] = y
+        time = dataset.createVariable("time", "f8", ("time",))
+        time.standard_name = "time"
+        time.units = "seconds since 2020-01-01 00:00:00"
+        time[:] = [0]
+        cell = dataset.createVariable("cell", "f4", ("time", "lat", "lon"))
+        cell.long_name = "row * 1000 + column of the cell in the grid"
+        cell.units = "1"
+        cell[0] = cells
+
+
+def assert_pixels_have_the_cell_at_their_centre(netcdf: bytes, width: int, height: int):
+    """
+    Checks a result of a grid of write_cell_number_grid: every pixel has the value of the source cell at its centre,
+    or of either cell when the centre is on the edge of two cells.
+    """
+    with Dataset("filename.nc", memory=netcdf) as dataset:
+        variable = dataset.variables["cell"]
+        values = np.ma.masked_invalid(np.squeeze(variable[:]))
+        x = np.array(dataset.variables[variable.dimensions[-1]][:])
+        y = np.array(dataset.variables[variable.dimensions[-2]][:])
+    assert values.shape == (height, width)
+    empty = np.ma.getmaskarray(values)
+    empty_columns, empty_rows = np.nonzero(empty.all(axis=0))[0].tolist(), np.nonzero(empty.all(axis=1))[0].tolist()
+    assert not empty.any(), f"{empty.sum()} of {empty.size} pixels have no value: all of columns {empty_columns} and rows {empty_rows}"
+
+    def cells_at(coordinate: float) -> set[int]:
+        """The cell that contains a coordinate, or both cells when it is on the edge between them"""
+        position = coordinate / CELL_NUMBER_GRID_CELLSIZE
+        return {int(np.floor(position - 1e-6)), int(np.floor(position + 1e-6))}
+
+    other_cell = []
+    for j, y_value in enumerate(y):
+        for i, x_value in enumerate(x):
+            row, column = divmod(int(values[j, i]), 1000)
+            if row not in cells_at(y_value) or column not in cells_at(x_value):
+                other_cell.append(f"({x_value:g}, {y_value:g}) has the value of row {row}, column {column}")
+    assert (
+        not other_cell
+    ), f"{len(other_cell)} of {values.size} pixels have the value of another cell than the one at their centre: {other_cell[:5]}"
 
 
 class TestWCS:
@@ -879,3 +950,48 @@ class TestWCS:
         assert foundgridspec == expectedgridspec
         projectionid = ds.variables["crs"].getncattr("id")
         assert "EPSG:4326" == projectionid
+
+    @pytest.mark.parametrize("orientation", ["xasc_yasc", "xasc_ydesc", "xdesc_yasc", "xdesc_ydesc"])
+    @pytest.mark.parametrize("cells_per_pixel", [2, 3, 4, 5, 6, 10])
+    def test_WCSGetCoverageNetCDF4_fewer_pixels_than_cells(self, orientation, cells_per_pixel):
+        """
+        Without reprojection and with fewer pixels than cells, every pixel gets the source cell at its centre, whatever
+        the order in which x and y are stored.
+        """
+        AdagucTestTools().cleanTempDir()
+        filename = f"test_WCSGetCoverageNetCDF4_fewer_pixels_than_cells_{orientation}.nc"
+        write_cell_number_grid(self.testresultspath + filename, "xasc" in orientation, "yasc" in orientation)
+        extent = CELL_NUMBER_GRID_CELLS * CELL_NUMBER_GRID_CELLSIZE
+        size = CELL_NUMBER_GRID_CELLS // cells_per_pixel
+        # The autoresource configuration also reads files from tests/testresults
+        status, data, _ = AdagucTestTools().runADAGUCServer(
+            f"source=TestWCS/{filename}&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=cell&CRS=EPSG%3A4326&FORMAT=NetCDF4"
+            f"&BBOX=0,0,{extent},{extent}&WIDTH={size}&HEIGHT={size}",
+            env=self.env,
+        )
+        assert status == 0
+        assert_pixels_have_the_cell_at_their_centre(data, size, size)
+
+    @pytest.mark.parametrize("orientation", ["xasc_yasc", "xasc_ydesc", "xdesc_yasc", "xdesc_ydesc"])
+    @pytest.mark.parametrize("pixels_per_cell", [1, 2, 3])
+    @pytest.mark.parametrize(
+        "first_cell, shift, cells", [(10, 0, 30), (13, 0.5, 30), (1, 0.25, 17), (3, 0.25, 17), (7, 0.75, 17), (20, 0.75, 31)]
+    )
+    def test_WCSGetCoverageNetCDF4_as_many_pixels_as_cells_or_more(self, orientation, pixels_per_cell, first_cell, shift, cells):
+        """
+        Without reprojection and with a whole number of pixels per cell, every pixel gets the source cell at its centre.
+        The bbox starts `shift` cells after the lower edge of cell `first_cell`, which puts cell edges on pixel centres.
+        """
+        AdagucTestTools().cleanTempDir()
+        filename = f"test_WCSGetCoverageNetCDF4_as_many_pixels_as_cells_or_more_{orientation}.nc"
+        write_cell_number_grid(self.testresultspath + filename, "xasc" in orientation, "yasc" in orientation)
+        start = (first_cell + shift) * CELL_NUMBER_GRID_CELLSIZE
+        end = start + cells * CELL_NUMBER_GRID_CELLSIZE
+        size = cells * pixels_per_cell
+        status, data, _ = AdagucTestTools().runADAGUCServer(
+            f"source=TestWCS/{filename}&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=cell&CRS=EPSG%3A4326&FORMAT=NetCDF4"
+            f"&BBOX={start!r},{start!r},{end!r},{end!r}&WIDTH={size}&HEIGHT={size}",
+            env=self.env,
+        )
+        assert status == 0
+        assert_pixels_have_the_cell_at_their_centre(data, size, size)
