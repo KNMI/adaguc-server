@@ -24,17 +24,6 @@
 
 static const bool CNetCDFDataWriter_DEBUG = false;
 
-// Frees the x and y coordinates of a part of the grid when it goes out of scope, so the next reader loads those of the whole grid
-struct AxesOfExtent {
-  CDataSource *dataSource = nullptr;
-  ~AxesOfExtent() {
-    if (dataSource != nullptr && dataSource->varX != nullptr && dataSource->varY != nullptr) {
-      dataSource->varX->freeData();
-      dataSource->varY->freeData();
-    }
-  }
-};
-
 void CNetCDFDataWriter::createProjectionVariables(CDFObject *cdfObject, int width, int height, double *bbox) {
   bool isProjected = true;
   if (projectionDimX != NULL) {
@@ -631,7 +620,6 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
     GeoParameters sourceGeo;
 
     bool usePixelExtent = false;
-    AxesOfExtent axesOfExtent;
     bool optimizeExtentForTiles = false;
     if (dataSource->cfgLayer->TileSettings.size() == 1 && !dataSource->cfgLayer->TileSettings[0].attr.optimizeextent.empty()) {
       if (dataSource->cfgLayer->TileSettings[0].attr.optimizeextent == "true") {
@@ -668,7 +656,6 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       if (verbose) {
         CDBDebug("Opening extent [%d, %d, %d, %d]", PXExtentBasedOnSource[0], PXExtentBasedOnSource[1], PXExtentBasedOnSource[2], PXExtentBasedOnSource[3]);
       }
-      axesOfExtent.dataSource = dataSource;
       status = reader.openExtent(dataSource, CNETCDFREADER_MODE_OPEN_EXTENT, PXExtentBasedOnSource);
 
       /* Check if there is any data in the found grid. Not kept in the data source: these are statistics of a part of the grid. */
