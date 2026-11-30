@@ -39,6 +39,10 @@ f8box reprojBBox(GeoParameters &input, CImageWarper *warper);
 ProjectionGrid *makeProjection(double halfCell, CImageWarper *warper, i4box &pixelExtentBox, GeoParameters &sourceGeoParams, GeoParameters &destGeoParams, GDWState &warperState);
 ProjectionGrid *makeStridedProjection(double halfCell, CImageWarper *warper, i4box &pixelExtentBox, GeoParameters &sourceGeoParams, GeoParameters &destGeoParams, GDWState &warperState);
 
+// A bbox in longitude/latitude or Mercator can reach beyond 180 degrees east or west, where the world repeats. Returns the shifts
+// of the bbox, in whole worlds, for which it lies partly in the first world. The warper is that of the source to this destination.
+std::vector<double> getWorldShifts(CImageWarper &warper, const f8box &bbox);
+
 class GenericDataWarper {
 private:
   ProjectionGrid *projectionGrid = nullptr;
@@ -53,6 +57,20 @@ public:
 
   template <typename T, typename DrawFn> int render(GDWArgs &args, const DrawFn &drawFunction) {
     return render<T>(args.warper, args.sourceData, args.sourceGeoParams, args.destGeoParams, drawFunction);
+  }
+
+  // Renders the source grid, and renders it again where the world repeats in the destination grid (see getWorldShifts)
+  template <typename T, typename DrawFn> int renderRepeatingWorld(GDWArgs &args, const DrawFn &drawFunction) {
+    int status = render<T>(args, drawFunction);
+    for (double shift : getWorldShifts(*args.warper, args.destGeoParams.bbox)) {
+      GDWArgs shiftedArgs = args;
+      shiftedArgs.destGeoParams.bbox.left += shift;
+      shiftedArgs.destGeoParams.bbox.right += shift;
+      GenericDataWarper shiftedDataWarper; // Its own warper: a warper keeps the projection grid of one destination grid
+      shiftedDataWarper.useHalfCellOffset = useHalfCellOffset;
+      shiftedDataWarper.render<T>(shiftedArgs, drawFunction);
+    }
+    return status;
   }
 };
 

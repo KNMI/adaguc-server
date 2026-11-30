@@ -995,3 +995,32 @@ class TestWCS:
         )
         assert status == 0
         assert_pixels_have_the_cell_at_their_centre(data, size, size)
+
+    @pytest.mark.parametrize("wcs_format", ["NetCDF4", "geotiff", "aaigrid"])
+    def test_WCSGetCoverage_bbox_beyond_180_degrees(self, wcs_format):
+        """
+        Beyond 180 degrees east the world repeats, in every format: a bbox one world to the east gives the same values,
+        and a bbox from 0 to 360 gives the two halves of the world swapped.
+        """
+        AdagucTestTools().cleanTempDir()
+
+        def values(bbox: str):
+            status, data, _ = AdagucTestTools().runADAGUCServer(
+                "source=testdata.nc&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=testdata&CRS=EPSG%3A4326"
+                f"&FORMAT={wcs_format}&BBOX={bbox}&WIDTH=72&HEIGHT=36",
+                env=self.env,
+            )
+            assert status == 0
+            if wcs_format == "geotiff":
+                return np.array(read_geotiff(data)[0])
+            if wcs_format == "aaigrid":
+                lines = [line.split() for line in data.decode().splitlines()]
+                return np.array([line for line in lines if line and not line[0][0].isalpha()], dtype=float)
+            with Dataset("filename.nc", memory=data) as dataset:
+                return np.ma.masked_invalid(np.squeeze(dataset.variables["testdata"][:])).filled(-9999)
+
+        world = values("-180,-90,180,90")
+        assert world.shape == (36, 72)
+        assert len(np.unique(world)) > 2
+        assert np.array_equal(values("180,-90,540,90"), world)
+        assert np.array_equal(values("0,-90,360,90"), np.roll(world, -36, axis=1))

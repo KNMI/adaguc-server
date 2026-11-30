@@ -21,8 +21,6 @@
 #include "CCDFNetCDFIO.h"
 #include "CTime.h"
 #include <algorithm>
-#include "utils/projectionUtils.h"
-#include <vector>
 
 static const bool CNetCDFDataWriter_DEBUG = false;
 
@@ -36,26 +34,6 @@ struct AxesOfExtent {
     }
   }
 };
-
-// A bbox in longitude/latitude or Mercator can reach beyond 180 degrees east or west, where the world repeats. Returns the shifts
-// of the bbox, in whole worlds, for which it lies partly in the first world.
-static std::vector<double> getWorldShifts(const std::string &destinationProj4, const f8box &bbox, CImageWarper &warper) {
-  double world = 0;
-  if (isLonLatProjection(destinationProj4)) {
-    world = 360;
-  } else if (isMercatorProjection(destinationProj4)) {
-    double x0 = 0, x1 = 1, y0 = 0, y1 = 0;
-    if (warper.reprojfromLatLon(x0, y0) == 0 && warper.reprojfromLatLon(x1, y1) == 0) world = 360 * (x1 - x0);
-  }
-  std::vector<double> shifts;
-  if (!(world > 0) || !std::isfinite(world)) return shifts;
-  const double left = std::min(bbox.left, bbox.right), right = std::max(bbox.left, bbox.right);
-  const double edge = world / 2 - 1e-9 * world; // A bbox that ends at the edge of the world is not in the next one
-  for (int times : {-2, -1, 1, 2}) {
-    if (left + times * world < edge && right + times * world > -edge) shifts.push_back(times * world);
-  }
-  return shifts;
-}
 
 void CNetCDFDataWriter::createProjectionVariables(CDFObject *cdfObject, int width, int height, double *bbox) {
   bool isProjected = true;
@@ -652,7 +630,6 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
     }
     GeoParameters sourceGeo;
 
-    std::vector<double> worldShifts = getWorldShifts(srvParamGridProj4Params, srvParam->geoParams.bbox, warper);
     bool usePixelExtent = false;
     AxesOfExtent axesOfExtent;
     bool optimizeExtentForTiles = false;
@@ -974,23 +951,12 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       if (drawFunctionMode == CNetCDFDataWriter_NEAREST) {
         GDWArgs args = {.warper = &warper, .sourceData = sourceData, .sourceGeoParams = sourceGeo, .destGeoParams = srvParam->geoParams};
         auto dataType = variable->getType();
-        auto renderNearest = [&settings, dataType](GenericDataWarper &dataWarper, GDWArgs &renderArgs) {
+
 #define RENDER(CDFTYPE, CPPTYPE)                                                                                                                                                                       \
   if (dataType == CDFTYPE)                                                                                                                                                                             \
-    dataWarper.render<CPPTYPE>(renderArgs, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_nearest<CPPTYPE>(x, y, val, warperState, settings); });
-          ENUMERATE_OVER_CDFTYPES(RENDER)
+    genericDataWarper->renderRepeatingWorld<CPPTYPE>(args, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_nearest<CPPTYPE>(x, y, val, warperState, settings); });
+        ENUMERATE_OVER_CDFTYPES(RENDER)
 #undef RENDER
-        };
-        renderNearest(*genericDataWarper, args);
-
-        // Draw the source grid again where the world repeats. Each shift needs its own warper, which keeps one projection grid.
-        for (double shift : worldShifts) {
-          GDWArgs shiftedArgs = args;
-          shiftedArgs.destGeoParams.bbox.left += shift;
-          shiftedArgs.destGeoParams.bbox.right += shift;
-          GenericDataWarper shiftedDataWarper;
-          renderNearest(shiftedDataWarper, shiftedArgs);
-        }
       }
 
       if (drawFunctionMode == CNetCDFDataWriter_AVG_RGB) {
