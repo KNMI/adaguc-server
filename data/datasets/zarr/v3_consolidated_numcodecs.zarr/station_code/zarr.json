@@ -1,0 +1,52 @@
+{
+  "shape": [
+    5
+  ],
+  "data_type": {
+    "name": "null_terminated_bytes",
+    "configuration": {
+      "length_bytes": 4
+    }
+  },
+  "chunk_grid": {
+    "name": "regular",
+    "configuration": {
+      "chunk_shape": [
+        5
+      ]
+    }
+  },
+  "chunk_key_encoding": {
+    "name": "default",
+    "configuration": {
+      "separator": "/"
+    }
+  },
+  "fill_value": "",
+  "codecs": [
+    {
+      "name": "bytes"
+    },
+    {
+      "name": "numcodecs.shuffle",
+      "configuration": {
+        "elementsize": 4
+      }
+    },
+    {
+      "name": "numcodecs.zlib",
+      "configuration": {
+        "level": 4
+      }
+    }
+  ],
+  "attributes": {
+    "long_name": "station code"
+  },
+  "dimension_names": [
+    "station"
+  ],
+  "zarr_format": 3,
+  "node_type": "array",
+  "storage_transformers": []
+}

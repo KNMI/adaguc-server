@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Configuration>
+  <!-- The tiling test of adaguc.testtiling.xml, with optimizeextent="true" in the TileSettings -->
+    <!-- Custom styles -->
+  <Style name="testdata">
+    <Legend fixedclasses="true" tickinterval="0.1" tickround=".01">multicolor</Legend>
+    <Min>0.0</Min>
+    <Max>255.0</Max>
+     <RenderMethod>nearest</RenderMethod>
+    <RenderSettings settings="fast"/>
+  </Style>
+  
+  <Layer type="database">
+    <Name>testdata</Name>
+    <Title>Tiled wcstest_lonlat.nc, reading only the part of the grid that a tile needs</Title>
+    <FilePath>{ADAGUC_PATH}/data/datasets/wcstest_lonlat.nc</FilePath>
+    <Variable>testdata</Variable>
+    <RenderMethod>nearest</RenderMethod>
+    <DataBaseTable>testtiling_optimizeextent</DataBaseTable>
+    <TileSettings tilewidthpx="90" 
+                  tileheightpx="90" 
+                  tilecellsizex="1"
+                  tilecellsizey="1"
+                  left="-180" right="180"  bottom="-90" top="90"
+                  tileprojection="+proj=longlat +ellps=WGS84 +datum=WGS84 +no_defs"
+                  minlevel="1"
+                  maxlevel="3"
+                  debug="false"
+                  optimizeextent="true"
+                  tilepath="{ADAGUC_TMP}/tiling_optimizeextent"/>
+    <Styles>testdata</Styles>
+   </Layer>
+</Configuration>

@@ -2,6 +2,7 @@
 
 #include "CppUnitLite/TestHarness.h"
 #include "CTString.h"
+#include "CTime.h"
 #include "CImageWarper.h"
 #include "CImgRenderFieldVectors.h"
 #include "ProjCache.h"
@@ -39,6 +40,8 @@ int main() {
   TestResult tr;
   TestRegistry::runAllTests(tr);
 
+  // Time instances are kept for the next use; adagucserver frees them when it ends too
+  CTime::cleanInstances();
   proj_clear_cache();
 
   if (tr.failureCount != 0) {
@@ -1244,6 +1247,18 @@ TEST(storesInADirectory, S3Lister) {
   CHECK(!isS3StoreInDirectory("https://elsewhere/radar/timesteps/RAD_202405280010.zarr#mode=zarr,s3", directory, filter));
   CHECK(!isS3StoreInDirectory("https://host/radar/timesteps/RAD_202405280010.zarr#mode=zarr,file", directory, filter));
   CHECK(!isS3StoreInDirectory("https://host/radar/timesteps/RAD_202405280010.nc#mode=zarr,s3", directory, ""));
+}
+
+TEST(completeStoresOfZarrV3, S3Lister) {
+  // A Zarr v3 store is complete when the zarr.json of its root group has the consolidated metadata, which is written last
+  CHECK(hasConsolidatedMetadataV3(R"({"zarr_format": 3, "node_type": "group", "attributes": {}, "consolidated_metadata": {"kind": "inline", "must_understand": false, "metadata": {}}})"));
+  // Python writes NaN in attributes, which is not JSON
+  CHECK(hasConsolidatedMetadataV3(R"({"zarr_format": 3, "node_type": "group", "consolidated_metadata": {"kind": "inline", "metadata": {"a": {"attributes": {"valid_min": NaN}}}}})"));
+  // A store that is still being written, or that is not consolidated
+  CHECK(!hasConsolidatedMetadataV3(R"({"zarr_format": 3, "node_type": "group", "attributes": {}})"));
+  CHECK(!hasConsolidatedMetadataV3(R"({"zarr_format": 3, "node_type": "group", "consolidated_metadata": null})"));
+  CHECK(!hasConsolidatedMetadataV3(""));
+  CHECK(!hasConsolidatedMetadataV3("<Error><Code>NoSuchKey</Code></Error>"));
 }
 
 TEST(listResponse, S3Lister) {

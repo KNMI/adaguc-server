@@ -1,0 +1,50 @@
+{
+  "shape": [
+    30,
+    40
+  ],
+  "data_type": "bool",
+  "chunk_grid": {
+    "name": "regular",
+    "configuration": {
+      "chunk_shape": [
+        16,
+        25
+      ]
+    }
+  },
+  "chunk_key_encoding": {
+    "name": "default",
+    "configuration": {
+      "separator": "/"
+    }
+  },
+  "fill_value": false,
+  "codecs": [
+    {
+      "name": "bytes"
+    },
+    {
+      "name": "numcodecs.shuffle",
+      "configuration": {
+        "elementsize": 1
+      }
+    },
+    {
+      "name": "numcodecs.zlib",
+      "configuration": {
+        "level": 4
+      }
+    }
+  ],
+  "attributes": {
+    "long_name": "a flag"
+  },
+  "dimension_names": [
+    "lat",
+    "lon"
+  ],
+  "zarr_format": 3,
+  "node_type": "array",
+  "storage_transformers": []
+}

@@ -237,7 +237,7 @@ int CGridFileDataWriter::addData(std::vector<CDataSource *> &dataSources) {
   GDWArgs args = {.warper = &warper, .sourceData = sourceData, .sourceGeoParams = sourceGeo, .destGeoParams = srvParam->geoParams};
 
 #define RENDER(CDFTYPE, CPPTYPE)                                                                                                                                                                       \
-  if (dataType == CDFTYPE) genericDataWarper.render<CPPTYPE>(args, [&](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction(x, y, val, warperState, drawFunctionState); });
+  if (dataType == CDFTYPE) genericDataWarper.renderRepeatingWorld<CPPTYPE>(args, [&](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction(x, y, val, warperState, drawFunctionState); });
   ENUMERATE_OVER_CDFTYPES(RENDER)
 #undef RENDER
 

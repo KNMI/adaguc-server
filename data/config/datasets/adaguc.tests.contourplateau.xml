@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Configuration>
+  <!-- See data/datasets/contour_plateau/create_contour_plateau.py -->
+  <Style name="pressure_contour" title="Pressure contours" abstract="A contour line every hPa, a thick one with its value every 5 hPa, on a transparent background">
+    <ContourLine width="2.2" linecolor="#000000" textcolor="#000000" textformatting="%2.0f" interval="5"/>
+    <ContourLine width="1.1" linecolor="#444444" textcolor="#000000" textformatting="" interval="1"/>
+    <RenderSettings interpolationmethod="bilinear" drawgrid="false"/>
+  </Style>
+
+  <Style name="pressure_contour_smooth" title="Pressure contours (smoothed)" abstract="The same, with a smoothing filter">
+    <IncludeStyle name="pressure_contour"/>
+    <SmoothingFilter>2</SmoothingFilter>
+  </Style>
+
+  <Layer type="database">
+    <Name>pressure</Name>
+    <Title>Air pressure, 32 bit floats</Title>
+    <FilePath>{ADAGUC_PATH}/data/datasets/contour_plateau/contour_plateau.nc</FilePath>
+    <Variable>pressure</Variable>
+    <Styles>pressure_contour,pressure_contour_smooth</Styles>
+    <Dimension name="time" units="ISO8601">time</Dimension>
+  </Layer>
+
+  <Layer type="database">
+    <Name>pressure_packed</Name>
+    <Title>Air pressure, packed 16 bit integers</Title>
+    <FilePath>{ADAGUC_PATH}/data/datasets/contour_plateau/contour_plateau.nc</FilePath>
+    <Variable>pressure_packed</Variable>
+    <Styles>pressure_contour,pressure_contour_smooth</Styles>
+    <Dimension name="time" units="ISO8601">time</Dimension>
+  </Layer>
+</Configuration>

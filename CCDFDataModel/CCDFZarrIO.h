@@ -1,7 +1,7 @@
 /******************************************************************************
  *
  * Project:  Generic common data format
- * Purpose:  Reader for Zarr v2 stores, on disk or over HTTP(S) / S3
+ * Purpose:  Reader for Zarr v2 and v3 stores, on disk or over HTTP(S) / S3
  * Author:   Maarten Plieger, plieger "at" knmi.nl
  * Date:     2026-11-19
  *
@@ -44,19 +44,28 @@ namespace Zarr {
 #define ZARR_READER_ATTRIBUTE_VALUE "ADAGUC-ZARR"
 
 /**
- * Reads Zarr v2 stores into the CDF data model, like the NetCDF library presents them:
+ * Reads Zarr v2 and v3 stores into the CDF data model, like the NetCDF library presents them:
  * - Arrays become variables, named by their path in the store (group/name). The dimensions come from the _ARRAY_DIMENSIONS
- *   attribute that xarray writes, or from the dimension references of NCZarr.
- * - The metadata is read with one request from the consolidated metadata (.zmetadata), or else from the .zgroup, .zarray and
- *   .zattrs of every group and array.
+ *   attribute that xarray writes, or from the dimension references of NCZarr; in Zarr v3 from the dimension_names of the array.
+ * - The metadata of a Zarr v2 store is read with one request from the consolidated metadata (.zmetadata), or else from the
+ *   .zgroup, .zarray and .zattrs of every group and array.
+ * - The metadata of a Zarr v3 store is read from the zarr.json of the root group when that holds the consolidated metadata, as
+ *   zarr-python writes it, or else from the zarr.json of every group and array. It is looked for when there is no .zmetadata.
  * - The coordinate variables and single values in one small chunk are fetched at the same time when the store is opened.
  * - Reading data only fetches the chunks that hold the requested part. They are fetched in parallel, and decoded on a pool
  *   of threads. A chunk that does not exist holds only the fill value.
- * - When an array has a fill_value but no _FillValue attribute, the fill_value becomes the _FillValue, like xarray does.
+ * - When a Zarr v2 array has a fill_value but no _FillValue attribute, the fill_value becomes the _FillValue, like xarray does.
+ *   Not in Zarr v3, where every array has a fill_value: there xarray writes the _FillValue as an attribute, for floating point
+ *   data as the base64 text of the value, which is read as that value.
  * - The global attribute adaguc_data_reader = "ADAGUC-ZARR" tells that the data was read by this reader.
  *
- * Supported: numeric and boolean data types in both byte orders, fixed length (S, U) and variable length (vlen-utf8) strings,
- * C and F order, the zlib, gzip, zstd and blosc compressors and the shuffle filter.
+ * Supported in Zarr v2: numeric and boolean data types in both byte orders, fixed length (S, U) and variable length (vlen-utf8)
+ * strings, C and F order, the zlib, gzip, zstd and blosc compressors and the shuffle filter.
+ * Supported in Zarr v3: the data types bool, int8 to int64, uint8 to uint64, float32, float64, numpy.datetime64 and
+ * numpy.timedelta64 (as their integer values), string, null_terminated_bytes and fixed_length_utf32; the codecs bytes (both
+ * byte orders), transpose, vlen-utf8, gzip, zstd, blosc and crc32c (not verified), and the zlib, gzip, zstd, blosc, shuffle and
+ * bitround codecs of numcodecs; chunk keys like c/0/1 (default) and like 0.1 (v2). Not supported: sharding (sharding_indexed),
+ * for which chunks would have to be fetched as byte ranges of a shard.
  *
  * - Decoded chunks are kept for the next reads of the store, so a chunk that spans more than one read, like a chunk with all
  *   levels when the levels are read one by one, is fetched and decoded once.

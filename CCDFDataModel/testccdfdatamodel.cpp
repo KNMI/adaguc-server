@@ -24,6 +24,8 @@
  ******************************************************************************/
 
 #include <algorithm>
+#include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -431,7 +433,9 @@ static int compareZarrStoresWithNetCDF(const std::string &directory) {
     CDBError("[FAILED] Zarr: unable to open the NetCDF file");
     return 1;
   }
-  for (const char *storeName: {"consolidated_zlib_shuffle.zarr", "unconsolidated_gzip_forder.zarr", "consolidated_zstd.zarr", "consolidated_blosc.zarr", "consolidated_uncompressed.zarr"}) {
+  for (const char *storeName: {"consolidated_zlib_shuffle.zarr", "unconsolidated_gzip_forder.zarr", "consolidated_zstd.zarr", "consolidated_blosc.zarr", "consolidated_uncompressed.zarr",
+                               // Zarr v3
+                               "v3_consolidated_zstd.zarr", "v3_unconsolidated_gzip_transposed.zarr", "v3_consolidated_blosc.zarr", "v3_consolidated_numcodecs.zarr"}) {
     const std::string store = directory + storeName;
     if (!CDFZarrReader::isZarrLocation(store)) {
       CDBError("[FAILED] Zarr: %s is not recognized as a Zarr store", storeName);
@@ -643,6 +647,148 @@ int testZarrInflate() {
   return failed > 0;
 }
 
+/* Writes a file, making the directories of its path */
+static bool writeFileWithDirectories(const std::string &path, const std::string &content) {
+  for (size_t slash = path.find('/', 1); slash != std::string::npos; slash = path.find('/', slash + 1)) {
+    if (mkdir(path.substr(0, slash).c_str(), 0700) != 0 && errno != EEXIST) return false;
+  }
+  FILE *file = fopen(path.c_str(), "wb");
+  if (file == nullptr) return false;
+  const bool written = fwrite(content.data(), 1, content.size(), file) == content.size();
+  return fclose(file) == 0 && written;
+}
+
+static void removeDirectory(const std::string &path) {
+  DIR *directory = opendir(path.c_str());
+  if (directory == nullptr) return;
+  while (struct dirent *entry = readdir(directory)) {
+    const std::string name = entry->d_name;
+    if (name == "." || name == "..") continue;
+    const std::string child = path + "/" + name;
+    struct stat status;
+    if (lstat(child.c_str(), &status) == 0 && S_ISDIR(status.st_mode)) {
+      removeDirectory(child);
+    } else {
+      unlink(child.c_str());
+    }
+  }
+  closedir(directory);
+  rmdir(path.c_str());
+}
+
+/*
+ * Zarr v3: the codecs that work on the bytes of a chunk, and a store with what the stores of testZarrReader do not have:
+ * arrays that cannot be read, chunks that are not stored, a dimension without a name and an array without dimensions.
+ */
+int testZarrV3() {
+  int failed = 0;
+  auto check = [&failed](bool condition, const std::string &what) {
+    if (!condition) {
+      CDBError("[FAILED] Zarr v3: %s", what.c_str());
+      failed++;
+    }
+  };
+
+  // Codecs are given in the order of encoding. A crc32c checksum of 4 bytes follows what it was calculated over.
+  std::string data;
+  for (size_t index = 0; index < 50000; index++) data += (char)((index * index / 11) % 241);
+  const nlohmann::ordered_json noConfiguration;
+  const std::string checksum = "\1\2\3\4";
+  struct Encoded {
+    std::vector<std::string> codecs;
+    std::string chunk;
+  };
+  const std::vector<Encoded> encodings = {
+      {{"gzip"}, deflateData(data, 15 + 16)},
+      {{"numcodecs.zlib"}, deflateData(data, 15)},
+      {{"numcodecs.gzip", "crc32c"}, deflateData(data, 15 + 16) + checksum},
+      {{"crc32c", "gzip"}, deflateData(data + checksum, 15 + 16)},
+      {{"crc32c"}, data + checksum},
+      {{}, data},
+  };
+  for (const auto &encoding: encodings) {
+    std::vector<Zarr::DecodeStep> steps;
+    std::string problem;
+    for (const auto &codec: encoding.codecs) problem += Zarr::addDecodeStepV3(codec, noConfiguration, steps);
+    // The size of the chunk is known or not known
+    for (const size_t expectedSize: {data.size(), (size_t)0}) {
+      std::string chunk = encoding.chunk;
+      const std::string error = problem.empty() ? Zarr::decodeChunk(steps, chunk, expectedSize) : problem;
+      check(error.empty() && chunk == data, "codecs [" + CT::join(encoding.codecs, ", ") + "] gave " + std::to_string(chunk.size()) + " bytes, error [" + error + "]");
+    }
+  }
+  {
+    std::vector<Zarr::DecodeStep> steps;
+    check(!Zarr::addDecodeStepV3("lz4", noConfiguration, steps).empty() && steps.empty(), "a codec that is not supported should be refused");
+    check(Zarr::addDecodeStepV3("crc32c", noConfiguration, steps).empty(), "crc32c should be supported");
+    std::string tooShort = "abc";
+    check(!Zarr::decodeChunk(steps, tooShort, 0).empty(), "a chunk that is too short for its checksum should be refused");
+  }
+
+  std::string directory = "/tmp/adaguc_testccdfdatamodel_zarrv3_XXXXXX";
+  if (mkdtemp(directory.data()) == nullptr) {
+    CDBError("[FAILED] unable to make a temporary directory %s", directory.c_str());
+    return 1;
+  }
+  const std::string store = directory + "/store.zarr";
+  auto arrayJson = [](const std::string &shape, const std::string &dataType, const std::string &fillValue, const std::string &codecs, const std::string &extra) {
+    return "{\"zarr_format\": 3, \"node_type\": \"array\", \"shape\": " + shape + ", \"data_type\": " + dataType +
+           ", \"chunk_grid\": {\"name\": \"regular\", \"configuration\": {\"chunk_shape\": " + shape + "}}, \"fill_value\": " + fillValue + ", \"codecs\": " + codecs + extra + "}";
+  };
+  const std::string bytesCodec = "[{\"name\": \"bytes\", \"configuration\": {\"endian\": \"little\"}}]";
+  const int32_t seven = 7;
+  bool written = writeFileWithDirectories(store + "/zarr.json", "{\"zarr_format\": 3, \"node_type\": \"group\", \"attributes\": {\"title\": \"a store\"}}");
+  // Chunks that are not stored hold the fill value, which does not become a _FillValue attribute; the second dimension has no name
+  written &= writeFileWithDirectories(store + "/missing/zarr.json", arrayJson("[2, 3]", "\"int16\"", "-5", bytesCodec, ", \"dimension_names\": [\"y\", null], \"attributes\": {\"units\": \"m\"}"));
+  // The fill value as the bits of a float: a NaN
+  written &= writeFileWithDirectories(store + "/bits/zarr.json", arrayJson("[2]", "\"float32\"", "\"0x7fc00000\"", bytesCodec, ""));
+  // An array without dimensions has one chunk, named c. Codecs without configuration can be given by their name only.
+  written &= writeFileWithDirectories(store + "/group/scalar/zarr.json", arrayJson("[]", "\"int32\"", "0", "[\"bytes\"]", ""));
+  written &= writeFileWithDirectories(store + "/group/scalar/c", std::string((const char *)&seven, sizeof(seven)));
+  written &= writeFileWithDirectories(store + "/group/zarr.json", "{\"zarr_format\": 3, \"node_type\": \"group\"}");
+  // Arrays that cannot be read are variables that give an error when read; a data type that is not supported is skipped
+  written &= writeFileWithDirectories(
+      store + "/sharded/zarr.json", arrayJson("[4, 4]", "\"float32\"", "0.0", "[{\"name\": \"sharding_indexed\", \"configuration\": {\"chunk_shape\": [2, 2], \"codecs\": " + bytesCodec + "}}]", ""));
+  written &= writeFileWithDirectories(store + "/lz4/zarr.json", arrayJson("[4]", "\"float32\"", "0.0", "[\"bytes\", {\"name\": \"lz4\"}]", ""));
+  written &= writeFileWithDirectories(store + "/half/zarr.json", arrayJson("[4]", "\"float16\"", "0.0", bytesCodec, ""));
+  check(written, "unable to write the test store " + store);
+
+  if (written) {
+    CDFObject zarr;
+    CDFZarrReader zarrReader;
+    zarr.attachCDFReader(&zarrReader);
+    check(zarr.open(store.c_str()) == 0, "unable to open the test store");
+    CDF::Attribute *title = zarr.getAttributeNE("title");
+    check(title != nullptr && title->toString() == "a store", "the attributes of the root group should be the global attributes");
+
+    CDF::Variable *missing = zarr.getVariableNE("missing");
+    check(missing != nullptr && missing->dimensionlinks.size() == 2 && missing->dimensionlinks[0]->name == "y" && missing->dimensionlinks[1]->name == "_Anonymous_Dim_3",
+          "missing should have the dimensions y and _Anonymous_Dim_3");
+    if (missing != nullptr) {
+      check(missing->getAttributeNE("_FillValue") == nullptr && attributesAsText(missing->attributes) == "units=m", "the fill value of an array should not become its _FillValue");
+      check(missing->readData(CDF_SHORT) == 0 && missing->getSize() == 6 && missing->getDataAt<short>(0) == -5 && missing->getDataAt<short>(5) == -5,
+            "chunks that are not stored should hold the fill value");
+    }
+    CDF::Variable *bits = zarr.getVariableNE("bits");
+    check(bits != nullptr && bits->readData(CDF_FLOAT) == 0 && bits->getSize() == 2 && std::isnan(bits->getDataAt<float>(1)), "the fill value 0x7fc00000 should be a NaN");
+    CDF::Variable *scalar = zarr.getVariableNE("group/scalar");
+    check(scalar != nullptr && scalar->dimensionlinks.empty() && scalar->readData(CDF_INT) == 0 && scalar->getSize() == 1 && scalar->getDataAt<int>(0) == 7, "group/scalar should have the value 7");
+
+    for (const char *name: {"sharded", "lz4"}) {
+      CDF::Variable *variable = zarr.getVariableNE(name);
+      check(variable != nullptr, std::string(name) + " should be a variable");
+      if (variable != nullptr) check(variable->readData(CDF_FLOAT) != 0, std::string("reading ") + name + " should fail");
+    }
+    check(zarr.getVariableNE("half") == nullptr, "an array of a data type that is not supported should be skipped");
+  }
+  removeDirectory(directory);
+
+  if (!failed) {
+    CDBDebug("[OK] testZarrV3");
+  }
+  return failed > 0;
+}
+
 int testZarrMetadataCache() {
   int failed = 0;
   auto check = [&failed](bool condition, const char *what) {
@@ -815,6 +961,8 @@ int main(int, char **) {
   if (testZarrReader() != 0) failed = true;
 
   if (testZarrInflate() != 0) failed = true;
+
+  if (testZarrV3() != 0) failed = true;
 
   if (testZarrMetadataCache() != 0) failed = true;
 

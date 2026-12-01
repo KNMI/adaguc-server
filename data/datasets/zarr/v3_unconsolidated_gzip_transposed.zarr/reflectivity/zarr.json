@@ -1,0 +1,75 @@
+{
+  "shape": [
+    2,
+    3,
+    30,
+    40
+  ],
+  "data_type": "uint16",
+  "chunk_grid": {
+    "name": "regular",
+    "configuration": {
+      "chunk_shape": [
+        2,
+        3,
+        20,
+        17
+      ]
+    }
+  },
+  "chunk_key_encoding": {
+    "name": "v2",
+    "configuration": {
+      "separator": "."
+    }
+  },
+  "fill_value": 65535,
+  "codecs": [
+    {
+      "name": "transpose",
+      "configuration": {
+        "order": [
+          3,
+          2,
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "name": "bytes",
+      "configuration": {
+        "endian": "big"
+      }
+    },
+    {
+      "name": "gzip",
+      "configuration": {
+        "level": 5
+      }
+    },
+    {
+      "name": "crc32c"
+    }
+  ],
+  "attributes": {
+    "units": "dBZ",
+    "scale_factor": 0.01,
+    "add_offset": -30.0,
+    "_FillValue": 65535,
+    "flag_values": [
+      1,
+      2,
+      3
+    ]
+  },
+  "dimension_names": [
+    "time",
+    "z",
+    "lat",
+    "lon"
+  ],
+  "zarr_format": 3,
+  "node_type": "array",
+  "storage_transformers": []
+}

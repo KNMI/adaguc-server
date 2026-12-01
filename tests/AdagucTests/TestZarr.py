@@ -1,5 +1,5 @@
 """
-Tests the Zarr reader: the same data from a NetCDF file and from Zarr stores with different encodings (see
+Tests the Zarr reader: the same data from a NetCDF file and from Zarr v2 and v3 stores with different encodings (see
 data/datasets/zarr/create_zarr_test_stores.py) must give the same images and values.
 """
 
@@ -13,7 +13,7 @@ from conftest import make_adaguc_env, update_db
 
 ADAGUC_PATH = os.environ["ADAGUC_PATH"]
 
-ZARR_STORES = ["zlib", "gzip", "zstd", "blosc", "uncompressed"]
+ZARR_STORES = ["zlib", "gzip", "zstd", "blosc", "uncompressed", "v3_zstd", "v3_gzip", "v3_blosc", "v3_numcodecs"]
 VARIABLES = ["temperature", "reflectivity"]
 # Every time step and level; level 0.5 km has chunks that only hold the fill value, level 1 km is only fill value
 TIMES_AND_ELEVATIONS = [("2024-05-28T00:00:00Z", "0.5"), ("2024-05-28T00:05:00Z", "1"), ("2024-05-28T00:05:00Z", "1.5")]

@@ -1,6 +1,6 @@
 """
-Writes the test data for the Zarr reader: one NetCDF file and the same data as Zarr v2 stores with different encodings.
-The tests read the NetCDF file and each store, and expect the same variables, attributes and data.
+Writes the test data for the Zarr reader: one NetCDF file and the same data as Zarr v2 and v3 stores with different
+encodings. The tests read the NetCDF file and each store, and expect the same variables, attributes and data.
 
 The stores are written without the zarr package, so that every part of the format can be chosen:
 
@@ -11,16 +11,27 @@ The stores are written without the zarr package, so that every part of the forma
 - consolidated_blosc.zarr: blosc with its own byte shuffle
 - consolidated_uncompressed.zarr: no compressor, one chunk per array
 
+Zarr v3, with the metadata as zarr-python 3 and xarray write it:
+
+- v3_consolidated_zstd.zarr: consolidated metadata in the zarr.json of the root group, zstd, chunk keys like c/0/1,
+  the _FillValue attributes as xarray writes them (floats as base64 text)
+- v3_unconsolidated_gzip_transposed.zarr: no consolidated metadata, the dimensions stored in reverse order (transpose codec),
+  big endian, gzip followed by a crc32c checksum, chunk keys as in Zarr v2 (0.1), the _FillValue attributes as numbers
+- v3_consolidated_blosc.zarr: blosc, the last two dimensions stored swapped, chunk keys like c.0.1, one chunk per time step
+- v3_consolidated_numcodecs.zarr: the shuffle and zlib codecs of numcodecs, as zarr-python names them
+
 Usage (writes next to this script): python3 create_zarr_test_stores.py
 zstd and blosc are used through their C libraries (libzstd, libblosc).
 """
 
+import base64
 import ctypes
 import ctypes.util
 import gzip
 import json
 import os
 import shutil
+import struct
 import zlib
 
 import netCDF4
@@ -266,6 +277,177 @@ def write_store(variables, encoding):
             json.dump({"metadata": metadata, "zarr_consolidated_format": 1}, file, indent=2)
 
 
+class EncodingV3:
+    def __init__(self, name, codecs, endian="little", transpose=None, key_encoding="default", separator="/", consolidated=True, chunking="small", base64_fill_value=True):
+        self.name = name
+        self.codecs = codecs  # The codecs that work on the bytes of a chunk, in the order of encoding
+        self.endian = endian
+        self.transpose = transpose  # None, "reversed" or "swap_last_two"
+        self.key_encoding = key_encoding
+        self.separator = separator
+        self.consolidated = consolidated
+        self.chunking = chunking
+        self.base64_fill_value = base64_fill_value
+
+
+def crc32c(data: bytes) -> int:
+    """CRC-32C (Castagnoli), the checksum of the crc32c codec"""
+    table = getattr(crc32c, "table", None)
+    if table is None:
+        table = []
+        for index in range(256):
+            value = index
+            for _ in range(8):
+                value = (value >> 1) ^ 0x82F63B78 if value & 1 else value >> 1
+            table.append(value)
+        crc32c.table = table
+    value = 0xFFFFFFFF
+    for byte in data:
+        value = table[(value ^ byte) & 0xFF] ^ (value >> 8)
+    return value ^ 0xFFFFFFFF
+
+
+def encode_v3(raw: bytes, codecs, element_size):
+    """Applies the codecs that work on the bytes of a chunk"""
+    for codec in codecs:
+        name, configuration = codec["name"], codec.get("configuration", {})
+        if name == "gzip":
+            raw = gzip.compress(raw, configuration["level"], mtime=0)
+        elif name == "zstd":
+            raw = compress(raw, {"id": "zstd", "level": configuration["level"]}, element_size)
+        elif name == "blosc":
+            shuffle_mode = {"noshuffle": 0, "shuffle": 1, "bitshuffle": 2}[configuration["shuffle"]]
+            raw = compress(raw, {"id": "blosc", "cname": configuration["cname"], "clevel": configuration["clevel"], "shuffle": shuffle_mode}, configuration["typesize"])
+        elif name == "crc32c":
+            raw = raw + crc32c(raw).to_bytes(4, "little")
+        elif name == "numcodecs.shuffle":
+            if configuration["elementsize"] > 1:
+                raw = shuffle(raw, configuration["elementsize"])
+        elif name == "numcodecs.zlib":
+            raw = zlib.compress(raw, configuration["level"])
+        else:
+            raise ValueError(codec)
+    return raw
+
+
+def data_type_v3(name, data, encoding):
+    """The data type as written in zarr.json, the numpy dtype of the chunks, and the fill value of an array without one"""
+    if name == "station_name":
+        return "string", None, ""
+    if name == "station_code":
+        return {"name": "null_terminated_bytes", "configuration": {"length_bytes": 4}}, np.dtype("S4"), ""
+    byte_order = ">" if encoding.endian == "big" else "<"
+    if name == "station_label":
+        return {"name": "fixed_length_utf32", "configuration": {"length_bytes": 24}}, np.dtype(f"{byte_order}U6"), ""
+    if name == "flag":
+        return "bool", np.dtype("?"), False
+    names = {"f4": "float32", "f8": "float64", "i2": "int16", "u2": "uint16", "i4": "int32", "u1": "uint8"}
+    dtype = data.dtype.newbyteorder(byte_order) if data.dtype.itemsize > 1 else data.dtype
+    return names[data.dtype.str[1:]], dtype, 0
+
+
+def fill_value_attribute_v3(value, dtype, encoding):
+    """The _FillValue attribute: as xarray writes it in Zarr v3 (floats as the base64 text of a little endian double), or as a number"""
+    number = float("nan") if value == "NaN" else value
+    if dtype.kind != "f":
+        return int(number)
+    if encoding.base64_fill_value:
+        return base64.standard_b64encode(struct.pack("<d", float(number))).decode()
+    return "NaN" if value == "NaN" else float(number)
+
+
+def write_store_v3(variables, encoding):
+    store = os.path.join(OUTPUT_DIR, encoding.name)
+    shutil.rmtree(store, ignore_errors=True)
+    os.makedirs(store)
+    nodes = {
+        "": {"attributes": {**GLOBAL_ATTRIBUTES, "keywords": ["zarr", "test"]}, "zarr_format": 3, "node_type": "group"},
+        "extra": {"attributes": {"description": "a group"}, "zarr_format": 3, "node_type": "group"},
+    }
+
+    for name, dimensions, data, attributes, fill_value in variables:
+        data_type, chunk_dtype, default_fill_value = data_type_v3(name, data, encoding)
+        is_strings = isinstance(data, list)
+        array = np.array(data, dtype=object) if is_strings else data
+        shape = list(array.shape)
+        chunks = chunk_shape(encoding, shape)
+        order = None
+        if encoding.transpose == "reversed":
+            order = list(range(len(shape)))[::-1]
+        elif encoding.transpose == "swap_last_two" and len(shape) > 1:
+            order = list(range(len(shape) - 2)) + [len(shape) - 1, len(shape) - 2]
+
+        # Every array of Zarr v3 has a fill value; what is missing data is told by the _FillValue attribute
+        attributes = dict(attributes)
+        if "_FillValue" in attributes:
+            attributes["_FillValue"] = fill_value_attribute_v3(attributes["_FillValue"], data.dtype, encoding)
+        if is_strings or fill_value is None:
+            fill_value = default_fill_value
+        element_size = 1 if chunk_dtype is None else chunk_dtype.itemsize
+        codecs = []
+        if order is not None:
+            codecs.append({"name": "transpose", "configuration": {"order": order}})
+        if chunk_dtype is None:
+            codecs.append({"name": "vlen-utf8", "configuration": {}})
+        elif name == "station_code" or element_size == 1:
+            codecs.append({"name": "bytes"})
+        else:
+            codecs.append({"name": "bytes", "configuration": {"endian": encoding.endian}})
+        # Like zarr-python, blosc and the shuffle of numcodecs work on the size of the elements of the array
+        for codec in encoding.codecs:
+            configuration = dict(codec.get("configuration", {}))
+            if codec["name"] == "blosc":
+                configuration["typesize"] = element_size
+            if codec["name"] == "numcodecs.shuffle":
+                configuration["elementsize"] = element_size
+            codecs.append({"name": codec["name"], "configuration": configuration} if configuration else {"name": codec["name"]})
+        bytes_codecs = codecs[(1 if order is None else 2) :]
+
+        nodes[name] = {
+            "shape": shape,
+            "data_type": data_type,
+            "chunk_grid": {"name": "regular", "configuration": {"chunk_shape": chunks}},
+            "chunk_key_encoding": {"name": encoding.key_encoding, "configuration": {"separator": encoding.separator}},
+            "fill_value": fill_value,
+            "codecs": codecs,
+            "attributes": attributes,
+            "dimension_names": dimensions,
+            "zarr_format": 3,
+            "node_type": "array",
+            "storage_transformers": [],
+        }
+
+        grid = [range((size + chunk - 1) // chunk) for size, chunk in zip(shape, chunks)]
+        for chunk_index in np.ndindex(*[len(r) for r in grid]):
+            selection = tuple(slice(i * c, min((i + 1) * c, s)) for i, c, s in zip(chunk_index, chunks, shape))
+            part = array[selection]
+            if not is_strings:
+                fill = np.nan if fill_value == "NaN" else fill_value
+                if np.all(part == fill) or (fill_value == "NaN" and np.all(np.isnan(part))):
+                    continue  # Chunks with only the fill value are not written
+            # A chunk always has the full chunk shape; the part outside the array is padding
+            padded = np.full(chunks, "", dtype=object) if chunk_dtype is None else np.zeros(chunks, dtype=chunk_dtype)
+            padded[tuple(slice(0, n) for n in part.shape)] = part
+            if order is not None:
+                padded = padded.transpose(order)
+            raw = encode_vlen_utf8(list(padded.ravel())) if chunk_dtype is None else padded.tobytes(order="C")
+            numbers = encoding.separator.join(str(i) for i in chunk_index)
+            key = numbers if encoding.key_encoding == "v2" else encoding.separator.join(["c", numbers])
+            path = os.path.join(store, name, key)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as file:
+                file.write(encode_v3(raw, bytes_codecs, element_size))
+
+    for path, node in nodes.items():
+        os.makedirs(os.path.join(store, path), exist_ok=True)
+        if path == "" and encoding.consolidated:
+            # As zarr-python writes it: the metadata of everything below the root group, in the zarr.json of the root group
+            metadata = {key: value for key, value in nodes.items() if key != ""}
+            node = {**node, "consolidated_metadata": {"kind": "inline", "must_understand": False, "metadata": metadata}}
+        with open(os.path.join(store, path, "zarr.json"), "w") as file:
+            json.dump(node, file, indent=2)
+
+
 ENCODINGS = [
     Encoding("consolidated_zlib_shuffle.zarr", {"id": "zlib", "level": 4}, filters=[{"id": "shuffle"}]),
     Encoding("unconsolidated_gzip_forder.zarr", {"id": "gzip", "level": 5}, order="F", byte_order=">", separator="/", consolidated=False, chunking="odd"),
@@ -275,9 +457,35 @@ ENCODINGS = [
 ]
 
 
+ENCODINGS_V3 = [
+    EncodingV3("v3_consolidated_zstd.zarr", [{"name": "zstd", "configuration": {"level": 3, "checksum": False}}]),
+    EncodingV3(
+        "v3_unconsolidated_gzip_transposed.zarr",
+        [{"name": "gzip", "configuration": {"level": 5}}, {"name": "crc32c"}],
+        endian="big",
+        transpose="reversed",
+        key_encoding="v2",
+        separator=".",
+        consolidated=False,
+        chunking="odd",
+        base64_fill_value=False,
+    ),
+    EncodingV3(
+        "v3_consolidated_blosc.zarr",
+        [{"name": "blosc", "configuration": {"cname": "lz4", "clevel": 5, "shuffle": "shuffle", "blocksize": 0}}],
+        transpose="swap_last_two",
+        separator=".",
+        chunking="per_time",
+    ),
+    EncodingV3("v3_consolidated_numcodecs.zarr", [{"name": "numcodecs.shuffle"}, {"name": "numcodecs.zlib", "configuration": {"level": 4}}]),
+]
+
+
 if __name__ == "__main__":
     variables = make_data()
     write_netcdf(variables)
     for encoding in ENCODINGS:
         write_store(variables, encoding)
-    print("Wrote", NETCDF_FILE, "and", ", ".join(e.name for e in ENCODINGS))
+    for encoding in ENCODINGS_V3:
+        write_store_v3(variables, encoding)
+    print("Wrote", NETCDF_FILE, "and", ", ".join(e.name for e in ENCODINGS + ENCODINGS_V3))

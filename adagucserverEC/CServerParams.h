@@ -76,7 +76,7 @@ public:
   bool showScaleBarInImage = false;
   bool showNorthArrow = false;
   int dFound_BBOX = 0;
-  // WIDTH or HEIGHT was given in the request, so a WCS GetCoverage of 1x1 is taken literally instead of as "no size given"
+  // WIDTH or HEIGHT was given in the request
   bool dFound_WidthOrHeight = false;
   int imageFormat = IMAGEFORMAT_IMAGEPNG8;
   int imageQuality = 85; // 0-100

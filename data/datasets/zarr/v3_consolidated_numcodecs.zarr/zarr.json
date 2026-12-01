@@ -1,0 +1,725 @@
+{
+  "attributes": {
+    "Conventions": "CF-1.8",
+    "title": "Zarr reader test data",
+    "version": 3,
+    "keywords": [
+      "zarr",
+      "test"
+    ]
+  },
+  "zarr_format": 3,
+  "node_type": "group",
+  "consolidated_metadata": {
+    "kind": "inline",
+    "must_understand": false,
+    "metadata": {
+      "extra": {
+        "attributes": {
+          "description": "a group"
+        },
+        "zarr_format": 3,
+        "node_type": "group"
+      },
+      "lat": {
+        "shape": [
+          30
+        ],
+        "data_type": "float32",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              30
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "NaN",
+        "codecs": [
+          {
+            "name": "bytes",
+            "configuration": {
+              "endian": "little"
+            }
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 4
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "units": "degrees_north",
+          "standard_name": "latitude"
+        },
+        "dimension_names": [
+          "lat"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "lon": {
+        "shape": [
+          40
+        ],
+        "data_type": "float32",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              40
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "NaN",
+        "codecs": [
+          {
+            "name": "bytes",
+            "configuration": {
+              "endian": "little"
+            }
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 4
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "units": "degrees_east",
+          "standard_name": "longitude"
+        },
+        "dimension_names": [
+          "lon"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "time": {
+        "shape": [
+          2
+        ],
+        "data_type": "float64",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              2
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "NaN",
+        "codecs": [
+          {
+            "name": "bytes",
+            "configuration": {
+              "endian": "little"
+            }
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 8
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "units": "seconds since 1970-01-01 00:00:00",
+          "standard_name": "time"
+        },
+        "dimension_names": [
+          "time"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "z": {
+        "shape": [
+          3
+        ],
+        "data_type": "float32",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              3
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "NaN",
+        "codecs": [
+          {
+            "name": "bytes",
+            "configuration": {
+              "endian": "little"
+            }
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 4
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "units": "km",
+          "long_name": "height"
+        },
+        "dimension_names": [
+          "z"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "temperature": {
+        "shape": [
+          2,
+          3,
+          30,
+          40
+        ],
+        "data_type": "float32",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              1,
+              2,
+              16,
+              25
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "NaN",
+        "codecs": [
+          {
+            "name": "bytes",
+            "configuration": {
+              "endian": "little"
+            }
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 4
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "units": "K",
+          "standard_name": "air_temperature",
+          "_FillValue": "AAAAAAAA+H8=",
+          "valid_range": [
+            200.0,
+            350.0
+          ]
+        },
+        "dimension_names": [
+          "time",
+          "z",
+          "lat",
+          "lon"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "reflectivity": {
+        "shape": [
+          2,
+          3,
+          30,
+          40
+        ],
+        "data_type": "uint16",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              1,
+              2,
+              16,
+              25
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": 65535,
+        "codecs": [
+          {
+            "name": "bytes",
+            "configuration": {
+              "endian": "little"
+            }
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 2
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "units": "dBZ",
+          "scale_factor": 0.01,
+          "add_offset": -30.0,
+          "_FillValue": 65535,
+          "flag_values": [
+            1,
+            2,
+            3
+          ]
+        },
+        "dimension_names": [
+          "time",
+          "z",
+          "lat",
+          "lon"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "counts": {
+        "shape": [
+          30,
+          40
+        ],
+        "data_type": "int32",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              16,
+              25
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": 0,
+        "codecs": [
+          {
+            "name": "bytes",
+            "configuration": {
+              "endian": "little"
+            }
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 4
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "long_name": "counts",
+          "big_number": 5000000000
+        },
+        "dimension_names": [
+          "lat",
+          "lon"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "flag": {
+        "shape": [
+          30,
+          40
+        ],
+        "data_type": "bool",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              16,
+              25
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": false,
+        "codecs": [
+          {
+            "name": "bytes"
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 1
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "long_name": "a flag"
+        },
+        "dimension_names": [
+          "lat",
+          "lon"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "station_name": {
+        "shape": [
+          5
+        ],
+        "data_type": "string",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              5
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "",
+        "codecs": [
+          {
+            "name": "vlen-utf8",
+            "configuration": {}
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 1
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "long_name": "station name"
+        },
+        "dimension_names": [
+          "station"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "station_code": {
+        "shape": [
+          5
+        ],
+        "data_type": {
+          "name": "null_terminated_bytes",
+          "configuration": {
+            "length_bytes": 4
+          }
+        },
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              5
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "",
+        "codecs": [
+          {
+            "name": "bytes"
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 4
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "long_name": "station code"
+        },
+        "dimension_names": [
+          "station"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "station_label": {
+        "shape": [
+          5
+        ],
+        "data_type": {
+          "name": "fixed_length_utf32",
+          "configuration": {
+            "length_bytes": 24
+          }
+        },
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              5
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": "",
+        "codecs": [
+          {
+            "name": "bytes",
+            "configuration": {
+              "endian": "little"
+            }
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 24
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "long_name": "station label"
+        },
+        "dimension_names": [
+          "station"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "extra/humidity": {
+        "shape": [
+          30,
+          40
+        ],
+        "data_type": "float64",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              16,
+              25
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": -1.0,
+        "codecs": [
+          {
+            "name": "bytes",
+            "configuration": {
+              "endian": "little"
+            }
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 8
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "units": "1",
+          "_FillValue": "AAAAAAAA8L8="
+        },
+        "dimension_names": [
+          "lat",
+          "lon"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      },
+      "extra/level_values": {
+        "shape": [
+          4
+        ],
+        "data_type": "int16",
+        "chunk_grid": {
+          "name": "regular",
+          "configuration": {
+            "chunk_shape": [
+              4
+            ]
+          }
+        },
+        "chunk_key_encoding": {
+          "name": "default",
+          "configuration": {
+            "separator": "/"
+          }
+        },
+        "fill_value": 0,
+        "codecs": [
+          {
+            "name": "bytes",
+            "configuration": {
+              "endian": "little"
+            }
+          },
+          {
+            "name": "numcodecs.shuffle",
+            "configuration": {
+              "elementsize": 2
+            }
+          },
+          {
+            "name": "numcodecs.zlib",
+            "configuration": {
+              "level": 4
+            }
+          }
+        ],
+        "attributes": {
+          "units": "hPa"
+        },
+        "dimension_names": [
+          "level"
+        ],
+        "zarr_format": 3,
+        "node_type": "array",
+        "storage_transformers": []
+      }
+    }
+  }
+}

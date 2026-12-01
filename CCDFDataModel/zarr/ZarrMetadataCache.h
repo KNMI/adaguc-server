@@ -38,7 +38,7 @@ namespace Zarr {
    * a new process. Kept in a file, the next requests for the same store open it without any request to the store.
    */
   struct OpenedStore {
-    /** The text of .zmetadata, as stored */
+    /** The consolidated metadata as stored: the text of .zmetadata (Zarr v2) or of the zarr.json of the root group (Zarr v3) */
     std::string consolidatedMetadata;
     /** Chunks as stored, by key: whether the chunk exists, and its data. The type of Zarr::PrefetchedChunks. */
     std::map<std::string, std::pair<bool, std::string>> prefetched;

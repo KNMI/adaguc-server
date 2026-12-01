@@ -52,24 +52,31 @@ static const bool CCDFZARRIO_DEBUG = false;
 namespace Zarr {
   enum class Kind {
     Numeric,      // Numbers and booleans
-    FixedBytes,   // Strings of a fixed number of bytes (dtype S)
-    FixedUnicode, // Strings of a fixed number of UTF-32 characters (dtype U)
-    VlenUtf8      // Strings of any length (dtype O with the vlen-utf8 filter)
+    FixedBytes,   // Strings of a fixed number of bytes (v2: dtype S, v3: null_terminated_bytes)
+    FixedUnicode, // Strings of a fixed number of UTF-32 characters (v2: dtype U, v3: fixed_length_utf32)
+    VlenUtf8      // Strings of any length (v2: dtype O with the vlen-utf8 filter, v3: string with the vlen-utf8 codec)
   };
 
-  /** How an array is stored, from its .zarray */
+  /** How an array is stored, from its .zarray (Zarr v2) or its zarr.json (Zarr v3) */
   struct Array {
+    int zarrFormat = 2;
     std::string key; // The path of the array in the store, like group/temperature
     std::vector<size_t> shape, chunks;
     CDFType type = CDF_NONE;
     Kind kind = Kind::Numeric;
     size_t elementSize = 0; // Bytes of one element in a chunk; 0 for strings of any length
     bool swapBytes = false;
-    bool fortranOrder = false;
+    // The dimensions in the order in which a chunk stores them, the last one varying fastest. Empty: the order of the array
+    // (C order). The reverse of that is F order of v2; v3 can store any order with the transpose codec.
+    std::vector<size_t> storedOrder;
+    // The key of a chunk is the key of the array, a slash, this prefix (c in v3) and the chunk numbers, with the separator
+    std::string chunkKeyPrefix;
     std::string separator = ".";
-    ordered_json compressor, filters;
-    std::string fillBytes; // One element with the fill value, in the byte order of this machine
-    bool hasFillValue = false;
+    std::vector<DecodeStep> decodeSteps; // From a chunk as stored to the bytes of its elements
+    std::string fillBytes;               // One element with the fill value, in the byte order of this machine
+    // The fill value also marks missing data, like the _FillValue attribute of NetCDF. So for v2, as xarray reads it. Not for
+    // v3, where every array has a fill value (0 unless chosen) and xarray writes the _FillValue as an attribute.
+    bool fillValueIsMissingData = false;
     std::string unsupported; // Why the data cannot be read; empty when it can
   };
 } // namespace Zarr
@@ -286,6 +293,21 @@ namespace {
     return new CDF::Attribute(name.c_str(), value.dump().c_str());
   }
 
+  /*
+   * The _FillValue attribute of a floating point array as xarray writes it in Zarr v3: the base64 text of the value as a little
+   * endian double. JSON has no NaN and infinity, and this also keeps the exact value.
+   */
+  bool base64DoubleToElement(const ordered_json &value, CDFType type, std::string &bytes) {
+    if (!value.is_string() || (type != CDF_FLOAT && type != CDF_DOUBLE)) return false;
+    std::string decoded;
+    if (!CT::decodeBase64(value.get<std::string>(), decoded) || decoded.size() != sizeof(double)) return false;
+    if (std::endian::native != std::endian::little) std::reverse(decoded.begin(), decoded.end());
+    double number;
+    memcpy(&number, decoded.data(), sizeof(double));
+    bytes = type == CDF_FLOAT ? toBytes((float)number) : toBytes(number);
+    return true;
+  }
+
   bool isInternalAttribute(const std::string &name) { return name == "_ARRAY_DIMENSIONS" || name == "_NCProperties" || CT::startsWith(name, "_nczarr"); }
 
   void addAttributes(std::vector<CDF::Attribute *> &target, const ordered_json &attributes, const Zarr::Array *array) {
@@ -298,7 +320,9 @@ namespace {
       // Like in NetCDF, the _FillValue has the type of the variable
       if (array != nullptr && name == "_FillValue" && array->kind == Zarr::Kind::Numeric) {
         std::string bytes;
-        if (jsonToElement(item.value(), array->type, bytes)) attribute = new CDF::Attribute(name.c_str(), array->type, bytes.data(), 1);
+        if (jsonToElement(item.value(), array->type, bytes) || (array->zarrFormat == 3 && base64DoubleToElement(item.value(), array->type, bytes))) {
+          attribute = new CDF::Attribute(name.c_str(), array->type, bytes.data(), 1);
+        }
       }
       if (attribute == nullptr) attribute = jsonToAttribute(name, item.value());
       if (attribute != nullptr) target.push_back(attribute);
@@ -370,6 +394,16 @@ namespace {
     return std::any_of(filters.begin(), filters.end(), [id](const ordered_json &filter) { return getOrNull(filter, "id") == id; });
   }
 
+  /* Signed integers marked with _Unsigned are read as unsigned, like the NetCDF reader does */
+  void readUnsignedAttribute(Zarr::Array &array, const ordered_json &attributes) {
+    const auto &isUnsigned = getOrNull(attributes, "_Unsigned");
+    if (array.kind != Zarr::Kind::Numeric || (isUnsigned != "true" && isUnsigned != true)) return;
+    if (array.type == CDF_BYTE) array.type = CDF_UBYTE;
+    if (array.type == CDF_SHORT) array.type = CDF_USHORT;
+    if (array.type == CDF_INT) array.type = CDF_UINT;
+    if (array.type == CDF_INT64) array.type = CDF_UINT64;
+  }
+
   /* Returns nullptr with the problem set when the array cannot be added as a variable */
   std::shared_ptr<Zarr::Array> parseArray(const std::string &key, const ordered_json &zarray, const ordered_json &attributes, std::string &problem) {
     auto array = std::make_shared<Zarr::Array>();
@@ -394,7 +428,7 @@ namespace {
     }
     const auto &order = getOrNull(zarray, "order");
     if (order == "F") {
-      array->fortranOrder = true;
+      for (size_t dim = array->shape.size(); dim > 0; dim--) array->storedOrder.push_back(dim - 1);
     } else if (!order.is_null() && order != "C") {
       problem = "order " + order.dump() + " is not supported";
       return nullptr;
@@ -406,26 +440,17 @@ namespace {
       problem = "dimension_separator " + separator.dump() + " is not supported";
       return nullptr;
     }
-    array->compressor = getOrNull(zarray, "compressor");
-    array->filters = getOrNull(zarray, "filters");
+    const auto &filters = getOrNull(zarray, "filters");
     problem = parseDataType(getOrNull(zarray, "dtype"), *array);
     if (!problem.empty()) return nullptr;
-    if (array->kind == Zarr::Kind::VlenUtf8 && !hasFilter(array->filters, Zarr::VLEN_UTF8)) {
+    if (array->kind == Zarr::Kind::VlenUtf8 && !hasFilter(filters, Zarr::VLEN_UTF8)) {
       problem = "data type O is only supported with the vlen-utf8 filter";
       return nullptr;
     }
+    readUnsignedAttribute(*array, attributes);
 
-    // Signed integers marked with _Unsigned are read as unsigned, like the NetCDF reader does
-    const auto &isUnsigned = getOrNull(attributes, "_Unsigned");
-    if (array->kind == Zarr::Kind::Numeric && (isUnsigned == "true" || isUnsigned == true)) {
-      if (array->type == CDF_BYTE) array->type = CDF_UBYTE;
-      if (array->type == CDF_SHORT) array->type = CDF_USHORT;
-      if (array->type == CDF_INT) array->type = CDF_UINT;
-      if (array->type == CDF_INT64) array->type = CDF_UINT64;
-    }
-
-    array->unsupported = Zarr::checkCodecs(array->compressor, array->filters);
-    if (array->unsupported.empty() && array->kind != Zarr::Kind::VlenUtf8 && hasFilter(array->filters, Zarr::VLEN_UTF8)) {
+    array->unsupported = Zarr::getDecodeSteps(getOrNull(zarray, "compressor"), filters, array->decodeSteps);
+    if (array->unsupported.empty() && array->kind != Zarr::Kind::VlenUtf8 && hasFilter(filters, Zarr::VLEN_UTF8)) {
       array->unsupported = "the vlen-utf8 filter is only supported with data type O";
     }
 
@@ -435,9 +460,180 @@ namespace {
       std::string bytes;
       if (jsonToElement(fillValue, array->type, bytes)) {
         array->fillBytes = bytes;
-        array->hasFillValue = true;
+        array->fillValueIsMissingData = true;
       }
     }
+    return array;
+  }
+
+  /*
+   * In Zarr v3 a data type, codec, chunk grid or chunk key encoding is an object with a name and a configuration, or only its
+   * name when it has no configuration.
+   */
+  std::string getName(const ordered_json &value) {
+    if (value.is_string()) return value.get<std::string>();
+    const auto &name = getOrNull(value, "name");
+    return name.is_string() ? name.get<std::string>() : "";
+  }
+
+  const ordered_json &getConfiguration(const ordered_json &value) { return getOrNull(value, "configuration"); }
+
+  std::string parseDataTypeV3(const ordered_json &dataType, Zarr::Array &array) {
+    const std::string name = getName(dataType);
+    static const std::map<std::string, std::pair<CDFType, size_t>> numericTypes = {
+        {"bool", {CDF_UBYTE, 1}},
+        {"int8", {CDF_BYTE, 1}},
+        {"uint8", {CDF_UBYTE, 1}},
+        {"int16", {CDF_SHORT, 2}},
+        {"uint16", {CDF_USHORT, 2}},
+        {"int32", {CDF_INT, 4}},
+        {"uint32", {CDF_UINT, 4}},
+        {"int64", {CDF_INT64, 8}},
+        {"uint64", {CDF_UINT64, 8}},
+        {"float32", {CDF_FLOAT, 4}},
+        {"float64", {CDF_DOUBLE, 8}},
+        // Dates and durations of numpy, as their integer values
+        {"numpy.datetime64", {CDF_INT64, 8}},
+        {"numpy.timedelta64", {CDF_INT64, 8}},
+    };
+    array.kind = Zarr::Kind::Numeric;
+    array.type = CDF_NONE;
+    const auto numericType = numericTypes.find(name);
+    if (numericType != numericTypes.end()) {
+      array.type = numericType->second.first;
+      array.elementSize = numericType->second.second;
+      return "";
+    }
+    if (name == "string") {
+      array.kind = Zarr::Kind::VlenUtf8;
+      array.elementSize = 0;
+      array.type = CDF_STRING;
+      return "";
+    }
+    // Strings of a fixed size, as zarr-python writes the S and U data types of numpy
+    const auto &lengthBytes = getOrNull(getConfiguration(dataType), "length_bytes");
+    const size_t size = lengthBytes.is_number_unsigned() ? lengthBytes.get<size_t>() : 0;
+    if (name == "null_terminated_bytes" && size > 0) {
+      array.kind = Zarr::Kind::FixedBytes;
+    } else if (name == "fixed_length_utf32" && size > 0 && size % 4 == 0) {
+      array.kind = Zarr::Kind::FixedUnicode;
+    } else {
+      return "data type [" + dataType.dump() + "] is not supported";
+    }
+    array.elementSize = size;
+    array.type = CDF_STRING;
+    return "";
+  }
+
+  /* The fill value of a Zarr v3 array: a number, a boolean, NaN, Infinity or -Infinity, or the bits of a float like 0x7fc00000 */
+  bool fillValueToElementV3(const ordered_json &value, CDFType type, std::string &bytes) {
+    if (value.is_string() && (type == CDF_FLOAT || type == CDF_DOUBLE)) {
+      const std::string text = value.get<std::string>();
+      if (text.size() > 2 && text.compare(0, 2, "0x") == 0) {
+        char *end = nullptr;
+        const uint64_t bits = strtoull(text.c_str() + 2, &end, 16);
+        if (*end != 0) return false;
+        bytes = type == CDF_FLOAT ? toBytes((uint32_t)bits) : toBytes(bits);
+        return true;
+      }
+    }
+    return jsonToElement(value, type, bytes);
+  }
+
+  /* Reads the codecs of a Zarr v3 array, in the order in which they encode. Returns why the data cannot be read, or empty. */
+  std::string parseCodecsV3(const ordered_json &codecs, Zarr::Array &array) {
+    if (!codecs.is_array() || codecs.empty()) return "codecs is missing or empty";
+    const size_t numDims = array.shape.size();
+    bool hasBytes = false; // The codec that makes bytes of the array was seen: the codecs after it work on bytes
+    for (const auto &codec: codecs) {
+      const std::string name = getName(codec);
+      const auto &configuration = getConfiguration(codec);
+      if (hasBytes) {
+        const std::string problem = Zarr::addDecodeStepV3(name, configuration, array.decodeSteps);
+        if (!problem.empty()) return problem;
+      } else if (name == "transpose") {
+        const auto &order = getOrNull(configuration, "order");
+        std::vector<size_t> storedOrder;
+        std::vector<bool> used(numDims, false);
+        if (!readSizes(order, storedOrder) || storedOrder.size() != numDims) return "transpose order " + order.dump() + " is not supported";
+        for (size_t dim: storedOrder) {
+          if (dim >= numDims || used[dim]) return "transpose order " + order.dump() + " is not supported";
+          used[dim] = true;
+        }
+        // A second transpose reorders the dimensions that the first one stored
+        if (!array.storedOrder.empty()) {
+          for (size_t &dim: storedOrder) dim = array.storedOrder[dim];
+        }
+        array.storedOrder = storedOrder;
+      } else if (name == "numcodecs.bitround") {
+        // Only zeroes bits when encoding: decoding does nothing
+      } else if (name == "bytes") {
+        if (array.kind == Zarr::Kind::VlenUtf8) return "data type string is only supported with the vlen-utf8 codec";
+        const auto &endian = getOrNull(configuration, "endian");
+        if (!endian.is_null() && endian != "little" && endian != "big") return "endian " + endian.dump() + " is not supported";
+        array.swapBytes = array.elementSize > 1 && (endian == "big") == (std::endian::native == std::endian::little);
+        hasBytes = true;
+      } else if (name == Zarr::VLEN_UTF8) {
+        if (array.kind != Zarr::Kind::VlenUtf8) return "the vlen-utf8 codec is only supported with data type string";
+        hasBytes = true;
+      } else if (name == "sharding_indexed") {
+        return "sharding is not supported";
+      } else {
+        return "codec [" + (name.empty() ? codec.dump() : name) + "] is not supported";
+      }
+    }
+    return hasBytes ? "" : "there is no codec that makes bytes of the array";
+  }
+
+  /* The same as parseArray for an array of Zarr v3, from its zarr.json */
+  std::shared_ptr<Zarr::Array> parseArrayV3(const std::string &key, const ordered_json &definition, const ordered_json &attributes, std::string &problem) {
+    auto array = std::make_shared<Zarr::Array>();
+    array->zarrFormat = 3;
+    array->key = key;
+    if (!readSizes(getOrNull(definition, "shape"), array->shape)) {
+      problem = "shape is missing or invalid";
+      return nullptr;
+    }
+    const auto &chunkGrid = getOrNull(definition, "chunk_grid");
+    if (getName(chunkGrid) != "regular") {
+      problem = "chunk_grid " + chunkGrid.dump() + " is not supported";
+      return nullptr;
+    }
+    if (!readSizes(getOrNull(getConfiguration(chunkGrid), "chunk_shape"), array->chunks) || array->chunks.size() != array->shape.size() ||
+        std::any_of(array->chunks.begin(), array->chunks.end(), [](size_t size) { return size == 0; })) {
+      problem = "chunk_shape is missing or invalid";
+      return nullptr;
+    }
+    // Chunk keys are c/0/1 by default, or 0.1 as in Zarr v2. A missing chunk_key_encoding is the default.
+    const auto &chunkKeyEncoding = getOrNull(definition, "chunk_key_encoding");
+    const std::string encodingName = chunkKeyEncoding.is_null() ? "default" : getName(chunkKeyEncoding);
+    if (encodingName != "default" && encodingName != "v2") {
+      problem = "chunk_key_encoding " + chunkKeyEncoding.dump() + " is not supported";
+      return nullptr;
+    }
+    array->chunkKeyPrefix = encodingName == "default" ? "c" : "";
+    array->separator = encodingName == "default" ? "/" : ".";
+    const auto &separator = getOrNull(getConfiguration(chunkKeyEncoding), "separator");
+    if (separator == "/" || separator == ".") {
+      array->separator = separator.get<std::string>();
+    } else if (!separator.is_null()) {
+      problem = "chunk key separator " + separator.dump() + " is not supported";
+      return nullptr;
+    }
+    problem = parseDataTypeV3(getOrNull(definition, "data_type"), *array);
+    if (!problem.empty()) return nullptr;
+    readUnsignedAttribute(*array, attributes);
+
+    array->unsupported = parseCodecsV3(getOrNull(definition, "codecs"), *array);
+    const auto &storageTransformers = getOrNull(definition, "storage_transformers");
+    if (array->unsupported.empty() && storageTransformers.is_array() && !storageTransformers.empty()) {
+      array->unsupported = "storage_transformers " + storageTransformers.dump() + " is not supported";
+    }
+
+    // Chunks that are not stored hold the fill value. For strings that is an empty string.
+    array->fillBytes = std::string(array->elementSize, 0);
+    std::string bytes;
+    if (array->kind == Zarr::Kind::Numeric && fillValueToElementV3(getOrNull(definition, "fill_value"), array->type, bytes)) array->fillBytes = bytes;
     return array;
   }
 
@@ -455,10 +651,26 @@ namespace {
   /**
    * The names of the dimensions of an array. Arrays without dimension names get dimensions named like the NetCDF library
    * names them.
+   * @param zarray The .zarray of the array (Zarr v2) or its zarr.json (Zarr v3)
    */
   std::vector<DimensionName> getDimensionNames(const Zarr::Array &array, const ordered_json &zarray, const ordered_json &attributes) {
     const size_t numDims = array.shape.size();
     std::vector<DimensionName> names;
+    auto nameWithoutName = [&array, numDims](size_t dim) { return DimensionName{numDims == 1 && array.shape[0] == 1 ? "_scalar_" : "_Anonymous_Dim_" + std::to_string(array.shape[dim]), false}; };
+
+    // Zarr v3: names in the group of the array, where a dimension can be without a name
+    const auto &dimensionNames = getOrNull(zarray, "dimension_names");
+    if (array.zarrFormat == 3 && dimensionNames.is_array() && dimensionNames.size() == numDims) {
+      for (size_t dim = 0; dim < numDims; dim++) {
+        const auto &name = dimensionNames[dim];
+        if (name.is_string() && !name.get<std::string>().empty()) {
+          names.push_back({name.get<std::string>(), true});
+        } else {
+          names.push_back(nameWithoutName(dim));
+        }
+      }
+      return names;
+    }
 
     // Written by xarray: names in the group of the array
     const auto &arrayDimensions = getOrNull(attributes, "_ARRAY_DIMENSIONS");
@@ -486,9 +698,7 @@ namespace {
       }
     }
 
-    for (size_t dim = 0; dim < numDims; dim++) {
-      names.push_back({numDims == 1 && array.shape[0] == 1 ? "_scalar_" : "_Anonymous_Dim_" + std::to_string(array.shape[dim]), false});
-    }
+    for (size_t dim = 0; dim < numDims; dim++) names.push_back(nameWithoutName(dim));
     return names;
   }
 
@@ -549,10 +759,44 @@ namespace {
     return 0;
   }
 
-  /* The metadata in the text of a .zmetadata: a map from key (like group/name/.zarray) to JSON */
+  /* The key of the metadata of a Zarr v3 group or array */
+  const char *const ZARR_JSON = "zarr.json";
+
+  /* True for the zarr.json of a Zarr v3 group or array */
+  bool isNodeV3(const ordered_json &node, const char *nodeType) { return getOrNull(node, "zarr_format") == 3 && getOrNull(node, "node_type") == nodeType; }
+
+  /*
+   * The metadata in the zarr.json of the root group of a Zarr v3 store, when it holds the metadata of all groups and arrays as
+   * zarr-python writes it (consolidated metadata, which is not in the Zarr v3 specification yet): a map from key (like
+   * group/name/zarr.json) to JSON.
+   * @return False when the root group has no consolidated metadata
+   */
+  bool parseConsolidatedMetadataV3(ordered_json &root, ordered_json &metadata) {
+    auto consolidated = root.find("consolidated_metadata");
+    if (consolidated == root.end() || getOrNull(*consolidated, "kind") != "inline" || !getOrNull(*consolidated, "metadata").is_object()) return false;
+    metadata = ordered_json::object();
+    for (auto &item: (*consolidated)["metadata"].items()) {
+      // Groups repeat the metadata of what is below them, which the root already has
+      if (item.value().is_object()) item.value().erase("consolidated_metadata");
+      metadata[item.key() + "/" + ZARR_JSON] = std::move(item.value());
+    }
+    root.erase(consolidated);
+    metadata[ZARR_JSON] = std::move(root);
+    return true;
+  }
+
+  /*
+   * The consolidated metadata of a store in the text of its .zmetadata (Zarr v2) or of the zarr.json of its root group (Zarr
+   * v3): a map from key (like group/name/.zarray, or group/name/zarr.json) to JSON.
+   */
   bool parseConsolidatedMetadata(const std::string &text, ordered_json &metadata, const std::string &location) {
     ordered_json consolidated;
     if (!parseJson(text, consolidated, location)) return false;
+    if (isNodeV3(consolidated, "group")) {
+      if (parseConsolidatedMetadataV3(consolidated, metadata)) return true;
+      CDBError("[%s] has no consolidated metadata", location.c_str());
+      return false;
+    }
     metadata = getOrNull(consolidated, "metadata");
     if (!metadata.is_object()) {
       CDBError("[%s] has no metadata object", location.c_str());
@@ -561,9 +805,61 @@ namespace {
     return true;
   }
 
+  /* Reads the zarr.json of the groups and arrays below a group, for Zarr v3 stores without consolidated metadata */
+  int walkGroupV3(Zarr::Store &store, const std::string &prefix, ordered_json &metadata, int depth) {
+    if (depth > 32) {
+      CDBError("Groups in [%s] are nested too deep", store.describe(prefix).c_str());
+      return 1;
+    }
+    std::vector<std::string> children;
+    if (store.listChildren(prefix, children) != 0) return 1;
+    std::vector<std::string> keys, paths;
+    for (const auto &child: children) {
+      if (child.empty() || child[0] == '.' || child == ZARR_JSON) continue;
+      paths.push_back(prefix.empty() ? child : prefix + "/" + child);
+      keys.push_back(paths.back() + "/" + ZARR_JSON);
+    }
+    std::vector<std::pair<bool, std::string>> results;
+    if (fetchAll(store, keys, results) != 0) return 1;
+    std::vector<std::string> groups;
+    for (size_t index = 0; index < keys.size(); index++) {
+      // Not a group or array, like the directory with the chunks of an array at the root
+      if (!results[index].first) continue;
+      ordered_json parsed;
+      if (!parseJson(results[index].second, parsed, store.describe(keys[index]))) return 1;
+      if (isNodeV3(parsed, "group")) groups.push_back(paths[index]);
+      metadata[keys[index]] = std::move(parsed);
+    }
+    for (const auto &group: groups) {
+      if (walkGroupV3(store, group, metadata, depth + 1) != 0) return 1;
+    }
+    return 0;
+  }
+
+  /* Reads the metadata of a Zarr v3 store, of which the zarr.json of the root group is given */
+  int loadMetadataV3(Zarr::Store &store, std::string &rootText, ordered_json &metadata, std::string &consolidatedText) {
+    ordered_json root;
+    if (!parseJson(rootText, root, store.describe(ZARR_JSON))) return 1;
+    if (!isNodeV3(root, "group")) {
+      CDBError("[%s] is not a Zarr v3 group: zarr_format %s, node_type %s", store.describe(ZARR_JSON).c_str(), getOrNull(root, "zarr_format").dump().c_str(),
+               getOrNull(root, "node_type").dump().c_str());
+      return 1;
+    }
+    if (parseConsolidatedMetadataV3(root, metadata)) {
+      consolidatedText.swap(rootText);
+      return 0;
+    }
+    // Without consolidated metadata, walk the groups
+    metadata = ordered_json::object();
+    metadata[ZARR_JSON] = std::move(root);
+    return walkGroupV3(store, "", metadata, 0);
+  }
+
   /**
-   * Reads the metadata of all groups and arrays, as in consolidated metadata: a map from key (like group/name/.zarray) to JSON.
-   * @param consolidatedText Gets the text of .zmetadata when the store has consolidated metadata, otherwise it is left empty
+   * Reads the metadata of all groups and arrays, as in consolidated metadata: a map from key to JSON. For Zarr v2 the keys
+   * are like group/name/.zarray, for Zarr v3 like group/name/zarr.json.
+   * @param consolidatedText Gets the text of the consolidated metadata when the store has it (.zmetadata, or the zarr.json of
+   * the root group of a Zarr v3 store), otherwise it is left empty
    */
   int loadMetadata(Zarr::Store &store, ordered_json &metadata, std::string &consolidatedText) {
     consolidatedText.clear();
@@ -575,16 +871,14 @@ namespace {
       return 0;
     }
 
-    // Without consolidated metadata, walk the groups
-    if (fetchAll(store, {".zgroup", ".zattrs", "zarr.json"}, results) != 0) return 1;
+    // Zarr v2 without consolidated metadata, or Zarr v3
+    if (fetchAll(store, {".zgroup", ".zattrs", ZARR_JSON}, results) != 0) return 1;
     if (!results[0].first) {
-      if (results[2].first) {
-        CDBError("[%s] is a Zarr v3 store, only Zarr v2 is supported", store.describe("").c_str());
-      } else {
-        CDBError("[%s] is not a Zarr v2 group: it has no .zmetadata and no .zgroup", store.describe("").c_str());
-      }
+      if (results[2].first) return loadMetadataV3(store, results[2].second, metadata, consolidatedText);
+      CDBError("[%s] is not a Zarr group: it has no .zmetadata, .zgroup or zarr.json", store.describe("").c_str());
       return 1;
     }
+    // Without consolidated metadata, walk the groups
     metadata = ordered_json::object();
     for (size_t index = 0; index < 2; index++) {
       if (!results[index].first) continue;
@@ -594,6 +888,18 @@ namespace {
       metadata[key] = parsed;
     }
     return walkGroup(store, "", metadata, 0);
+  }
+
+  /* The key of a chunk, from its number in every dimension */
+  std::string getChunkKey(const Zarr::Array &array, const std::vector<size_t> &chunk) {
+    std::string key = array.key + "/" + array.chunkKeyPrefix;
+    // An array without dimensions has one chunk: c in Zarr v3, 0 in Zarr v2
+    if (chunk.empty() && array.chunkKeyPrefix.empty()) key += "0";
+    for (size_t dim = 0; dim < chunk.size(); dim++) {
+      if (dim > 0 || !array.chunkKeyPrefix.empty()) key += array.separator;
+      key += std::to_string(chunk[dim]);
+    }
+    return key;
   }
 
   /** The part of one chunk that is read: per dimension, the selected indices that fall in this chunk */
@@ -714,16 +1020,15 @@ namespace {
     std::vector<size_t> combination(numDims, 0);
     while (true) {
       ChunkPart part;
-      part.key = array.key + "/";
+      std::vector<size_t> chunk;
       for (size_t dim = 0; dim < numDims; dim++) {
         const Span &span = spans[dim][combination[dim]];
-        if (dim > 0) part.key += array.separator;
-        part.key += std::to_string(span.chunk);
+        chunk.push_back(span.chunk);
         part.firstOut.push_back(span.firstOut);
         part.numOut.push_back(span.numOut);
         part.firstInChunk.push_back(span.firstInChunk);
       }
-      if (numDims == 0) part.key += "0";
+      part.key = getChunkKey(array, chunk);
       parts.push_back(std::move(part));
       ptrdiff_t dim = (ptrdiff_t)numDims - 1;
       while (dim >= 0) {
@@ -736,10 +1041,12 @@ namespace {
 
     std::vector<size_t> outStrides(numDims, 1), chunkStrides(numDims, 1);
     for (ptrdiff_t dim = (ptrdiff_t)numDims - 2; dim >= 0; dim--) outStrides[dim] = outStrides[dim + 1] * count[dim + 1];
-    if (array.fortranOrder) {
-      for (size_t dim = 1; dim < numDims; dim++) chunkStrides[dim] = chunkStrides[dim - 1] * array.chunks[dim - 1];
-    } else {
-      for (ptrdiff_t dim = (ptrdiff_t)numDims - 2; dim >= 0; dim--) chunkStrides[dim] = chunkStrides[dim + 1] * array.chunks[dim + 1];
+    // In a chunk the last stored dimension varies fastest
+    size_t chunkStride = 1;
+    for (size_t stored = numDims; stored > 0; stored--) {
+      const size_t dim = array.storedOrder.empty() ? stored - 1 : array.storedOrder[stored - 1];
+      chunkStrides[dim] = chunkStride;
+      chunkStride *= array.chunks[dim];
     }
     size_t chunkElements = 1;
     for (size_t size: array.chunks) chunkElements *= size;
@@ -776,7 +1083,7 @@ namespace {
       if (failed) return;
       const ChunkPart &part = parts[partIndex];
       if (found) {
-        const std::string decodeError = Zarr::decodeChunk(array.compressor, array.filters, data, chunkBytes);
+        const std::string decodeError = Zarr::decodeChunk(array.decodeSteps, data, chunkBytes);
         if (!decodeError.empty()) {
           setError(store.describe(part.key) + ": " + decodeError);
           return;
@@ -923,7 +1230,10 @@ int CDFZarrReader::open(const char *fileName) {
     return 1;
   }
 
-  addAttributes(cdfObject->attributes, getOrNull(metadata, ".zattrs"), nullptr);
+  // A Zarr v3 store has the zarr.json of its root group, with the attributes in it
+  const bool isV3 = metadata.contains(ZARR_JSON);
+  const std::string arraySuffix = isV3 ? std::string("/") + ZARR_JSON : "/.zarray";
+  addAttributes(cdfObject->attributes, isV3 ? getOrNull(metadata[ZARR_JSON], "attributes") : getOrNull(metadata, ".zattrs"), nullptr);
   // Tells which reader made this data model, replacing an attribute with this name from the store
   cdfObject->removeAttribute(ZARR_READER_ATTRIBUTE_NAME);
   cdfObject->attributes.push_back(new CDF::Attribute(ZARR_READER_ATTRIBUTE_NAME, ZARR_READER_ATTRIBUTE_VALUE));
@@ -937,17 +1247,17 @@ int CDFZarrReader::open(const char *fileName) {
   // The arrays of a group before those of its subgroups, so that the dimensions of parent groups are known
   std::vector<std::string> keys;
   for (const auto &item: metadata.items()) {
-    if (CT::endsWith(item.key(), "/.zarray")) keys.push_back(item.key());
+    if (CT::endsWith(item.key(), arraySuffix) && (!isV3 || isNodeV3(item.value(), "array"))) keys.push_back(item.key());
   }
   std::stable_sort(keys.begin(), keys.end(), [](const std::string &a, const std::string &b) { return std::count(a.begin(), a.end(), '/') < std::count(b.begin(), b.end(), '/'); });
 
   std::vector<Pending> pending;
   for (const auto &key: keys) {
     const ordered_json &zarray = metadata[key];
-    const std::string path = key.substr(0, key.size() - strlen("/.zarray"));
-    const ordered_json &attributes = getOrNull(metadata, (path + "/.zattrs").c_str());
+    const std::string path = key.substr(0, key.size() - arraySuffix.size());
+    const ordered_json &attributes = isV3 ? getOrNull(zarray, "attributes") : getOrNull(metadata, (path + "/.zattrs").c_str());
     std::string problem;
-    auto array = parseArray(path, zarray, attributes, problem);
+    auto array = isV3 ? parseArrayV3(path, zarray, attributes, problem) : parseArray(path, zarray, attributes, problem);
     if (array == nullptr) {
       CDBWarning("Skipping Zarr array [%s] in [%s]: %s", path.c_str(), fileName, problem.c_str());
       continue;
@@ -973,9 +1283,9 @@ int CDFZarrReader::open(const char *fileName) {
     variable->dimensionlinks = entry.dimensions;
     addAttributes(variable->attributes, *entry.attributes, entry.array.get());
     variable->isDimension = cdfObject->getDimensionNE(name.c_str()) != nullptr;
-    // Like xarray, the fill_value is the _FillValue when there is no _FillValue attribute. Not for coordinate variables, which
-    // xarray writes with fill_value NaN: the NetCDF view of the same data has no _FillValue there.
-    if (entry.array->hasFillValue && !variable->isDimension && variable->getAttributeNE("_FillValue") == nullptr) {
+    // Like xarray, the fill_value of a Zarr v2 array is the _FillValue when there is no _FillValue attribute. Not for coordinate
+    // variables, which xarray writes with fill_value NaN: the NetCDF view of the same data has no _FillValue there.
+    if (entry.array->fillValueIsMissingData && !variable->isDimension && variable->getAttributeNE("_FillValue") == nullptr) {
       variable->attributes.push_back(new CDF::Attribute("_FillValue", entry.array->type, entry.array->fillBytes.data(), 1));
     }
     variable->setType(entry.array->type);
@@ -1019,10 +1329,7 @@ bool CDFZarrReader::prefetchSmallArrays() {
     }
     const bool isSmall = array.kind != Zarr::Kind::VlenUtf8 && numElements * array.elementSize <= MAX_PREFETCH_BYTES;
     if (!array.unsupported.empty() || !oneChunk || !isSmall || (!variable->isDimension && numElements > 1)) continue;
-    std::string key = array.key + "/";
-    for (size_t dim = 0; dim < array.shape.size(); dim++) key += dim == 0 ? "0" : array.separator + "0";
-    if (array.shape.empty()) key += "0";
-    keys.push_back(key);
+    keys.push_back(getChunkKey(array, std::vector<size_t>(array.shape.size(), 0)));
   }
   if (keys.empty()) return true;
   std::vector<std::pair<bool, std::string>> results;

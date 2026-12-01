@@ -82,11 +82,15 @@ std::string getS3StoreName(const std::string &storeLocation);
 bool isS3StoreInDirectory(const std::string &storeLocation, const std::string &directoryLocation, const std::string &filter);
 
 /**
- * True when the store at the given location (a single store, as listed by listS3Stores) is complete: its
- * .zmetadata exists. Writers create that object last, so a store that is still being written is not complete.
- * Costs one request per store, so it is meant for stores that are new to the index only.
+ * True when the store at the given location (a single store, as listed by listS3Stores) is complete: it has consolidated
+ * metadata. Writers write that last, so a store that is still being written is not complete. For Zarr v2 that is the key
+ * .zmetadata, for Zarr v3 it is in the zarr.json of the root group, see hasConsolidatedMetadataV3.
+ * Costs one request per Zarr v2 store and two per Zarr v3 store, so it is meant for stores that are new to the index only.
  */
 bool isS3StoreComplete(const std::string &storeLocation);
+
+/** True when the text of the zarr.json of the root group of a Zarr v3 store holds consolidated metadata, as zarr-python writes it */
+bool hasConsolidatedMetadataV3(const std::string &zarrJson);
 
 /**
  * Lists the Zarr stores in a S3 directory, including those in subdirectories.

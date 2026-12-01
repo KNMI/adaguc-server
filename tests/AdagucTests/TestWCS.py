@@ -16,6 +16,7 @@ import pytest
 from netCDF4 import Dataset
 from PIL import Image, TiffImagePlugin
 from adaguc.AdagucTestTools import AdagucTestTools
+from conftest import write_polar_stereographic_longitude_grid
 from conftest import make_adaguc_env, update_db
 
 ADAGUC_PATH = os.environ["ADAGUC_PATH"]
@@ -85,9 +86,8 @@ CELL_NUMBER_GRID_CELLSIZE = 0.1
 
 def write_cell_number_grid(path: str, x_ascending: bool, y_ascending: bool):
     """
-    Writes a lat/lon grid of 60 x 60 cells of 0.1 degree, from 0 to 6 degrees, without nodata. Every cell holds
-    row * 1000 + column of its cell in the grid (row 0 is the most southern, column 0 the most western), whatever the
-    order in which x and y are stored, so a returned value tells which cell it came from.
+    Writes a lat/lon grid of 60 x 60 cells of 0.1 degree, from 0 to 6 degrees. Every cell holds row * 1000 + column
+    (row 0 is the most southern, column 0 the most western), whatever the order in which x and y are stored.
     """
     centres = (np.arange(CELL_NUMBER_GRID_CELLS) + 0.5) * CELL_NUMBER_GRID_CELLSIZE
     x, y = centres, centres
@@ -121,9 +121,8 @@ def write_cell_number_grid(path: str, x_ascending: bool, y_ascending: bool):
 
 def assert_pixels_have_the_cell_at_their_centre(netcdf: bytes, width: int, height: int):
     """
-    Checks a WCS GetCoverage result of a grid written by write_cell_number_grid: every pixel has a value, and it is the
-    value of the source cell that contains the centre of the pixel. A centre exactly on the edge of two cells can have
-    the value of either.
+    Checks a result of a grid of write_cell_number_grid: every pixel has the value of the source cell at its centre,
+    or of either cell when the centre is on the edge of two cells.
     """
     with Dataset("filename.nc", memory=netcdf) as dataset:
         variable = dataset.variables["cell"]
@@ -957,11 +956,8 @@ class TestWCS:
     @pytest.mark.parametrize("cells_per_pixel", [2, 3, 4, 5, 6, 10])
     def test_WCSGetCoverageNetCDF4_fewer_pixels_than_cells(self, orientation, cells_per_pixel):
         """
-        A request without reprojection for fewer pixels than the data has cells gives every pixel a value: the value of
-        the source cell at its centre, whatever the order in which x and y are stored. With an even number of cells per
-        pixel the centre of a pixel is exactly on the edge of two cells, and it gets one of those two. Before, such a
-        pixel could get no cell at all, because the edges of two neighbouring cells were calculated in different ways and
-        could differ by a rounding error: with 6 cells per pixel 3 of the 10 columns and rows stayed empty.
+        Without reprojection and with fewer pixels than cells, every pixel gets the source cell at its centre, whatever
+        the order in which x and y are stored.
         """
         AdagucTestTools().cleanTempDir()
         filename = f"test_WCSGetCoverageNetCDF4_fewer_pixels_than_cells_{orientation}.nc"
@@ -984,12 +980,8 @@ class TestWCS:
     )
     def test_WCSGetCoverageNetCDF4_as_many_pixels_as_cells_or_more(self, orientation, pixels_per_cell, first_cell, shift, cells):
         """
-        A request without reprojection for as many pixels as the data has cells, or a whole number of pixels per cell,
-        gives every pixel a value: the value of the source cell at its centre. The bbox starts `shift` cells after the
-        lower edge of cell `first_cell` and covers `cells` cells. With these shifts the edges of cells are exactly on
-        centres of pixels (a shift of half a cell with 1 or 3 pixels per cell, of a quarter with 2). Before, a row or
-        column of such pixels could get no cell at all, because the upper edge of a cell and the lower edge of the next
-        were calculated in different ways and could differ by a rounding error.
+        Without reprojection and with a whole number of pixels per cell, every pixel gets the source cell at its centre.
+        The bbox starts `shift` cells after the lower edge of cell `first_cell`, which puts cell edges on pixel centres.
         """
         AdagucTestTools().cleanTempDir()
         filename = f"test_WCSGetCoverageNetCDF4_as_many_pixels_as_cells_or_more_{orientation}.nc"
@@ -1004,3 +996,70 @@ class TestWCS:
         )
         assert status == 0
         assert_pixels_have_the_cell_at_their_centre(data, size, size)
+
+    @pytest.mark.parametrize("wcs_format", ["NetCDF4", "geotiff", "aaigrid"])
+    def test_WCSGetCoverage_bbox_beyond_180_degrees(self, wcs_format):
+        """
+        Beyond 180 degrees east the world repeats, in every format: a bbox one world to the east gives the same values,
+        and a bbox from 0 to 360 gives the two halves of the world swapped.
+        """
+        AdagucTestTools().cleanTempDir()
+
+        def values(bbox: str):
+            status, data, _ = AdagucTestTools().runADAGUCServer(
+                "source=testdata.nc&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=testdata&CRS=EPSG%3A4326"
+                f"&FORMAT={wcs_format}&BBOX={bbox}&WIDTH=72&HEIGHT=36",
+                env=self.env,
+            )
+            assert status == 0
+            if wcs_format == "geotiff":
+                return np.array(read_geotiff(data)[0])
+            if wcs_format == "aaigrid":
+                lines = [line.split() for line in data.decode().splitlines()]
+                return np.array([line for line in lines if line and not line[0][0].isalpha()], dtype=float)
+            with Dataset("filename.nc", memory=data) as dataset:
+                return np.ma.masked_invalid(np.squeeze(dataset.variables["testdata"][:])).filled(-9999)
+
+        world = values("-180,-90,180,90")
+        assert world.shape == (36, 72)
+        assert len(np.unique(world)) > 2
+        assert np.array_equal(values("180,-90,540,90"), world)
+        assert np.array_equal(values("0,-90,360,90"), np.roll(world, -36, axis=1))
+
+    def test_WCSGetCoverage_bbox_beyond_180_degrees_of_polar_stereographic_grid(self):
+        """
+        The same for a grid that needs reprojection and that the dateline runs through: a bbox from 0 to 360 gives the
+        two halves of the world swapped. The cells at the dateline are drawn at both edges of the world, and not as a
+        stripe along a whole latitude.
+        """
+        AdagucTestTools().cleanTempDir()
+        filename = "test_WCSGetCoverage_bbox_beyond_180_degrees_of_polar_stereographic_grid.nc"
+        write_polar_stereographic_longitude_grid(self.testresultspath + filename)
+
+        def values(bbox: str):
+            # The autoresource configuration also reads files from tests/testresults
+            status, data, _ = AdagucTestTools().runADAGUCServer(
+                f"source=TestWCS/{filename}&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=longitude&CRS=EPSG%3A4326"
+                f"&FORMAT=NetCDF4&BBOX={bbox}&WIDTH=360&HEIGHT=20",
+                env=self.env,
+            )
+            assert status == 0
+            with Dataset("filename.nc", memory=data) as dataset:
+                variable = dataset.variables["longitude"]
+                return np.ma.masked_invalid(np.squeeze(variable[:])), np.array(dataset.variables[variable.dimensions[-1]][:])
+
+        def assert_pixels_have_their_own_longitude(pixels, x):
+            assert pixels.shape == (20, 360)
+            # Also the cells that the dateline runs through are drawn, on both sides of the world
+            assert pixels.count() == pixels.size
+            difference = np.ma.filled(np.abs((pixels - x[np.newaxis, :] + 180) % 360 - 180), 0)
+            wrong = np.argwhere(difference > 15)
+            assert (
+                len(wrong) == 0
+            ), f"{len(wrong)} of {pixels.size} pixels do not have their own longitude, the first at row {wrong[0][0]}, longitude {x[wrong[0][1]]:g}: {pixels[tuple(wrong[0])]:g}"
+
+        world, world_x = values("-180,65,180,85")
+        assert_pixels_have_their_own_longitude(world, world_x)
+        beyond, beyond_x = values("0,65,360,85")
+        assert_pixels_have_their_own_longitude(beyond, beyond_x)
+        assert np.array_equal(beyond.filled(-9999), np.roll(world.filled(-9999), -180, axis=1))

@@ -290,7 +290,7 @@ target_include_directories(adagucserverEC PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${C
 target_link_libraries(adagucserverEC CCDFDataModel hclasses ${NetCDF_LIBRARIES} ${HDF5_LIBRARIES} ${Cairo_LIBRARIES} Fontconfig::Fontconfig ${LIBXML2_LIBRARY} Threads::Threads ${PNG_LIBRARY} ${PROJ_LIBRARIES} ${UDUNITS2_LIBRARIES} ${GD_LIBRARIES} ${CURL_LIBRARIES} ${GeoTIFF_LIBRARIES} TIFF::TIFF ${PostgreSQL_LIBRARIES} ${WebP_LIBRARIES} ZLIB::ZLIB)
 
 # Build unit test executable
-add_executable(testadagucserver testadagucserver.cpp)
+add_executable(testadagucserver testadagucserver.cpp testnetcdfdatawriter.cpp)
 target_link_libraries(testadagucserver PRIVATE adagucserverEC CCDFDataModel hclasses CppUnitLite)
 
 # Build unit tests for timeutils

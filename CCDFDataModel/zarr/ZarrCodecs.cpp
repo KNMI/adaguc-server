@@ -1,7 +1,7 @@
 /******************************************************************************
  *
  * Project:  Generic common data format
- * Purpose:  Decoding of Zarr v2 chunks: compressors and filters
+ * Purpose:  Decoding of Zarr chunks: compressors, filters and checksums
  * Author:   Maarten Plieger, plieger "at" knmi.nl
  * Date:     2026-11-19
  *
@@ -49,29 +49,73 @@ namespace Zarr {
     return codec["id"].get<std::string>();
   }
 
-  static std::string checkCompressor(const nlohmann::ordered_json &compressor) {
-    if (compressor.is_null()) return "";
-    const std::string id = getId(compressor);
-    if (id == "zlib" || id == "gzip") return "";
+  /* The decoder of a compressor by its name in Zarr v2 and v3; false when this build cannot decode it */
+  static bool getDecompressor(const std::string &name, Decoder &decoder) {
+    if (name == "zlib") {
+      decoder = Decoder::Zlib;
+      return true;
+    }
+    if (name == "gzip") {
+      decoder = Decoder::Gzip;
+      return true;
+    }
 #ifdef ADAGUC_HAVE_ZSTD
-    if (id == "zstd") return "";
+    if (name == "zstd") {
+      decoder = Decoder::Zstd;
+      return true;
+    }
 #endif
 #ifdef ADAGUC_HAVE_BLOSC
-    if (id == "blosc") return "";
+    if (name == "blosc") {
+      decoder = Decoder::Blosc;
+      return true;
+    }
 #endif
-    return "compressor [" + compressor.dump() + "] is not supported";
+    return false;
   }
 
-  std::string checkCodecs(const nlohmann::ordered_json &compressor, const nlohmann::ordered_json &filters) {
-    std::string problem = checkCompressor(compressor);
-    if (!problem.empty()) return problem;
+  /* The size of the elements that the shuffle filter of numcodecs shuffled */
+  static size_t getShuffleElementSize(const nlohmann::ordered_json &configuration) {
+    if (configuration.is_object() && configuration.contains("elementsize") && configuration["elementsize"].is_number_unsigned()) return configuration["elementsize"].get<size_t>();
+    return 4;
+  }
+
+  std::string getDecodeSteps(const nlohmann::ordered_json &compressor, const nlohmann::ordered_json &filters, std::vector<DecodeStep> &steps) {
+    steps.clear();
+    if (!compressor.is_null()) {
+      Decoder decoder;
+      if (!getDecompressor(getId(compressor), decoder)) return "compressor [" + compressor.dump() + "] is not supported";
+      steps.push_back({decoder});
+    }
     if (filters.is_null()) return "";
     if (!filters.is_array()) return "filters [" + filters.dump() + "] is not a list";
-    for (const auto &filter: filters) {
-      const std::string id = getId(filter);
-      // bitround only zeroes bits when encoding: decoding does nothing
-      if (id != "shuffle" && id != "bitround" && id != VLEN_UTF8) return "filter [" + filter.dump() + "] is not supported";
+    // The filters are undone after decompressing, the last one first
+    for (auto filter = filters.rbegin(); filter != filters.rend(); ++filter) {
+      const std::string id = getId(*filter);
+      if (id == "shuffle") {
+        steps.push_back({Decoder::Unshuffle, getShuffleElementSize(*filter)});
+      } else if (id != "bitround" && id != VLEN_UTF8) {
+        // bitround only zeroes bits when encoding: decoding does nothing
+        return "filter [" + filter->dump() + "] is not supported";
+      }
     }
+    return "";
+  }
+
+  std::string addDecodeStepV3(const std::string &name, const nlohmann::ordered_json &configuration, std::vector<DecodeStep> &steps) {
+    // The codecs of numcodecs, which zarr-python writes with this prefix, store chunks like their Zarr v2 namesakes
+    static const std::string numcodecsPrefix = "numcodecs.";
+    const std::string shortName = name.compare(0, numcodecsPrefix.size(), numcodecsPrefix) == 0 ? name.substr(numcodecsPrefix.size()) : name;
+    DecodeStep step;
+    if (name == "crc32c") {
+      step = {Decoder::StripCrc32c};
+    } else if (name == "numcodecs.shuffle") {
+      step = {Decoder::Unshuffle, getShuffleElementSize(configuration)};
+    } else if (!getDecompressor(shortName, step.decoder)) {
+      return "codec [" + name + "] is not supported";
+    }
+    // The last codec that encoded is the first to decode
+    steps.insert(steps.begin(), step);
     return "";
   }
 
@@ -193,43 +237,56 @@ namespace Zarr {
     data.swap(output);
   }
 
-  std::string decodeChunk(const nlohmann::ordered_json &compressor, const nlohmann::ordered_json &filters, std::string &data, size_t expectedSize) {
-    const std::string id = getId(compressor);
-    if (!compressor.is_null()) {
+  std::string decodeChunk(const std::vector<DecodeStep> &steps, std::string &data, size_t expectedSize) {
+    for (size_t index = 0; index < steps.size(); index++) {
+      const DecodeStep &step = steps[index];
+      if (step.decoder == Decoder::Unshuffle) {
+        unshuffle(data, step.elementSize);
+        continue;
+      }
+      if (step.decoder == Decoder::StripCrc32c) {
+        if (data.size() < 4) return "crc32c: the chunk is too short to hold a checksum";
+        data.resize(data.size() - 4);
+        continue;
+      }
+      // What a decompressor gives is the chunk plus the checksums that are still to be removed
+      size_t expectedHere = expectedSize;
+      if (expectedHere > 0) {
+        for (size_t later = index + 1; later < steps.size(); later++) {
+          if (steps[later].decoder == Decoder::StripCrc32c) expectedHere += 4;
+        }
+      }
       std::string decompressed, error;
-      if (id == "zlib") {
-        error = inflateData(data, 15, expectedSize, decompressed);
-      } else if (id == "gzip") {
-        error = inflateData(data, 15 + 16, expectedSize, decompressed);
+      switch (step.decoder) {
+      case Decoder::Zlib:
+        error = inflateData(data, 15, expectedHere, decompressed);
+        break;
+      case Decoder::Gzip:
+        error = inflateData(data, 15 + 16, expectedHere, decompressed);
+        break;
 #ifdef ADAGUC_HAVE_ZSTD
-      } else if (id == "zstd") {
-        error = decompressZstd(data, expectedSize, decompressed);
+      case Decoder::Zstd:
+        error = decompressZstd(data, expectedHere, decompressed);
+        break;
 #endif
 #ifdef ADAGUC_HAVE_BLOSC
-      } else if (id == "blosc") {
+      case Decoder::Blosc:
         error = decompressBlosc(data, decompressed);
+        break;
 #endif
-      } else {
-        error = "compressor [" + id + "] is not supported";
+      default:
+        error = "this compression is not supported";
       }
       if (!error.empty()) return error;
       data.swap(decompressed);
     }
-    if (filters.is_array()) {
-      for (auto filter = filters.rbegin(); filter != filters.rend(); ++filter) {
-        const std::string filterId = getId(*filter);
-        if (filterId == "shuffle") {
-          size_t elementSize = 4;
-          if (filter->contains("elementsize") && (*filter)["elementsize"].is_number_integer()) elementSize = (*filter)["elementsize"].get<size_t>();
-          unshuffle(data, elementSize);
-        } else if (filterId == "bitround" || filterId == VLEN_UTF8) {
-          // Nothing to undo here
-        } else {
-          return "filter [" + filterId + "] is not supported";
-        }
-      }
-    }
     return "";
+  }
+
+  std::string decodeChunk(const nlohmann::ordered_json &compressor, const nlohmann::ordered_json &filters, std::string &data, size_t expectedSize) {
+    std::vector<DecodeStep> steps;
+    const std::string problem = getDecodeSteps(compressor, filters, steps);
+    return problem.empty() ? decodeChunk(steps, data, expectedSize) : problem;
   }
 
   std::string decodeVlenUtf8(const std::string &data, std::vector<std::string> &strings) {

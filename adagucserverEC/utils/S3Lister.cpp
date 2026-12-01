@@ -26,6 +26,7 @@
 #include "S3Lister.h"
 #include "CDebugger.h"
 #include "CTString.h"
+#include "json.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -43,8 +44,12 @@ static std::map<std::string, std::vector<std::string>> listedDirectories;
 /* A scan asks per dimension whether a new store is complete; it is checked once per process. */
 static std::map<std::string, bool> checkedStores;
 
-/* The marker a writer creates last, so that a store counts as complete once it exists. */
+/*
+ * The key a writer writes last, so that a store counts as complete once it is there. For Zarr v2 that is the consolidated
+ * metadata. Zarr v3 has no key for it: there the zarr.json of the root group is written again with the consolidated metadata in it.
+ */
 static const char *S3_STORE_COMPLETION_MARKER = ".zmetadata";
+static const char *S3_STORE_COMPLETION_MARKER_V3 = "zarr.json";
 
 static std::string getEnvironment(const char *name) {
   const char *value = getenv(name);
@@ -258,20 +263,35 @@ struct S3Curl {
   S3Curl &operator=(const S3Curl &) = delete;
 };
 
-bool isS3StoreComplete(const std::string &storeLocation) {
-  const auto cached = checkedStores.find(storeLocation);
-  if (cached != checkedStores.end()) {
-    return cached->second;
+bool hasConsolidatedMetadataV3(const std::string &zarrJson) {
+  const auto root = nlohmann::json::parse(zarrJson, nullptr, false);
+  if (!root.is_object()) {
+    // Python writes NaN and Infinity in attributes, which is not JSON: the consolidated metadata is then looked for as text
+    return zarrJson.find("\"consolidated_metadata\"") != std::string::npos && zarrJson.find("\"zarr_format\"") != std::string::npos;
   }
+  const auto consolidated = root.find("consolidated_metadata");
+  return root.value("zarr_format", 0) == 3 && consolidated != root.end() && consolidated->is_object() && consolidated->contains("metadata");
+}
+
+/*
+ * Requests one key of a store: only whether it exists, or with its content when body is given.
+ * @return The HTTP status, or 0 when the request failed; that is logged as a warning.
+ */
+static long requestStoreKey(const std::string &storeLocation, const char *key, std::string *body) {
   std::string url, fragment;
   splitFragment(storeLocation, url, fragment);
-  url += std::string("/") + S3_STORE_COMPLETION_MARKER;
+  url += std::string("/") + key;
 
   char errorBuffer[CURL_ERROR_SIZE] = "";
   S3Curl s3(fragment);
   CURL *curl = s3.curl;
   curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-  curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+  if (body == nullptr) {
+    curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+  } else {
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, appendToString);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, body);
+  }
   curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errorBuffer);
   const CURLcode result = curl_easy_perform(curl);
   long httpStatus = 0;
@@ -280,13 +300,31 @@ bool isS3StoreComplete(const std::string &storeLocation) {
 
   if (result != CURLE_OK) {
     CDBWarning("Unable to check whether store [%s] is complete: %s", storeLocation.c_str(), errorBuffer[0] != 0 ? errorBuffer : curl_easy_strerror(result));
-    return false; // Not cached: try again next time
+    return 0;
   }
   if (httpStatus != 200 && httpStatus != 404) {
     CDBWarning("Unable to check whether store [%s] is complete: HTTP status %ld", storeLocation.c_str(), httpStatus);
-    return false;
+    return 0;
   }
-  const bool complete = httpStatus == 200;
+  return httpStatus;
+}
+
+bool isS3StoreComplete(const std::string &storeLocation) {
+  const auto cached = checkedStores.find(storeLocation);
+  if (cached != checkedStores.end()) {
+    return cached->second;
+  }
+  // A request that fails is not cached: it is tried again next time
+  long httpStatus = requestStoreKey(storeLocation, S3_STORE_COMPLETION_MARKER, nullptr);
+  if (httpStatus == 0) return false;
+  bool complete = httpStatus == 200;
+  if (!complete) {
+    // Not a complete Zarr v2 store: a Zarr v3 store is complete when its root group has the consolidated metadata
+    std::string zarrJson;
+    httpStatus = requestStoreKey(storeLocation, S3_STORE_COMPLETION_MARKER_V3, &zarrJson);
+    if (httpStatus == 0) return false;
+    complete = httpStatus == 200 && hasConsolidatedMetadataV3(zarrJson);
+  }
   checkedStores[storeLocation] = complete;
   return complete;
 }

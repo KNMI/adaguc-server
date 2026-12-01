@@ -116,11 +116,13 @@ void warpImageBilinearFunction(int x, int y, T val, GDWState &warperState, GDWDr
     }
   }
 
-  float dx = warperState.sourceTileDx;
-  float dy = warperState.sourceTileDy;
-  float gx1 = (1 - dx) * values[0][0] + dx * values[1][0];
-  float gx2 = (1 - dx) * values[0][1] + dx * values[1][1];
-  float bilValue = (1 - dy) * gx1 + dy * gx2;
+  // a + t * (b - a) is exactly a when a and b are equal; (1 - t) * a + t * b has a rounding error, which draws contour noise on flat data
+  const double dx = warperState.sourceTileDx;
+  const double dy = warperState.sourceTileDy;
+  const double v00 = values[0][0], v10 = values[1][0], v01 = values[0][1], v11 = values[1][1];
+  const double gx1 = v00 + dx * (v10 - v00);
+  const double gx2 = v01 + dx * (v11 - v01);
+  float bilValue = gx1 + dy * (gx2 - gx1);
   writeDestinationPixel(x, y, bilValue, warperState, settings, memo);
 };
 

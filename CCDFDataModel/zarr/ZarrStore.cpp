@@ -495,7 +495,7 @@ namespace Zarr {
     int listChildren(const std::string &prefix, std::vector<std::string> &children) override {
       std::string endpoint, bucket, storeKey;
       if (!isS3 || !splitS3Url(endpoint, bucket, storeKey)) {
-        CDBError("Unable to list [%s]: this is only possible on S3. Consolidate the metadata of the store (.zmetadata) to read it over HTTP.", describe(prefix).c_str());
+        CDBError("Unable to list [%s]: this is only possible on S3. Consolidate the metadata of the store to read it over HTTP.", describe(prefix).c_str());
         return 1;
       }
       std::string listPrefix = storeKey.empty() ? "" : storeKey + "/";

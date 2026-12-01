@@ -1,0 +1,46 @@
+{
+  "shape": [
+    5
+  ],
+  "data_type": "string",
+  "chunk_grid": {
+    "name": "regular",
+    "configuration": {
+      "chunk_shape": [
+        5
+      ]
+    }
+  },
+  "chunk_key_encoding": {
+    "name": "default",
+    "configuration": {
+      "separator": "."
+    }
+  },
+  "fill_value": "",
+  "codecs": [
+    {
+      "name": "vlen-utf8",
+      "configuration": {}
+    },
+    {
+      "name": "blosc",
+      "configuration": {
+        "cname": "lz4",
+        "clevel": 5,
+        "shuffle": "shuffle",
+        "blocksize": 0,
+        "typesize": 1
+      }
+    }
+  ],
+  "attributes": {
+    "long_name": "station name"
+  },
+  "dimension_names": [
+    "station"
+  ],
+  "zarr_format": 3,
+  "node_type": "array",
+  "storage_transformers": []
+}

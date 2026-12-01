@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <Configuration>
   <!--
-    The same data from a NetCDF file (nc_*) and from Zarr stores with different encodings, see
+    The same data from a NetCDF file (nc_*) and from Zarr v2 and v3 (v3_*) stores with different encodings, see
     data/datasets/zarr/create_zarr_test_stores.py. TestZarr.py expects the same output for all of them.
   -->
   <Style name="zarrtest_temperature">
@@ -108,6 +108,70 @@
     <Name>uncompressed_reflectivity</Name>
     <Variable>reflectivity</Variable>
     <FilePath filter="">{ADAGUC_PATH}/data/datasets/zarr/consolidated_uncompressed.zarr</FilePath>
+    <Styles>zarrtest_reflectivity</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT5M" default="min">time</Dimension>
+    <Dimension name="z" units="km" default="min">elevation</Dimension>
+  </Layer>
+  <Layer type="database">
+    <Name>v3_zstd_temperature</Name>
+    <Variable>temperature</Variable>
+    <FilePath filter="">{ADAGUC_PATH}/data/datasets/zarr/v3_consolidated_zstd.zarr</FilePath>
+    <Styles>zarrtest_temperature</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT5M" default="min">time</Dimension>
+    <Dimension name="z" units="km" default="min">elevation</Dimension>
+  </Layer>
+  <Layer type="database">
+    <Name>v3_zstd_reflectivity</Name>
+    <Variable>reflectivity</Variable>
+    <FilePath filter="">{ADAGUC_PATH}/data/datasets/zarr/v3_consolidated_zstd.zarr</FilePath>
+    <Styles>zarrtest_reflectivity</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT5M" default="min">time</Dimension>
+    <Dimension name="z" units="km" default="min">elevation</Dimension>
+  </Layer>
+  <Layer type="database">
+    <Name>v3_gzip_temperature</Name>
+    <Variable>temperature</Variable>
+    <FilePath filter="">{ADAGUC_PATH}/data/datasets/zarr/v3_unconsolidated_gzip_transposed.zarr</FilePath>
+    <Styles>zarrtest_temperature</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT5M" default="min">time</Dimension>
+    <Dimension name="z" units="km" default="min">elevation</Dimension>
+  </Layer>
+  <Layer type="database">
+    <Name>v3_gzip_reflectivity</Name>
+    <Variable>reflectivity</Variable>
+    <FilePath filter="">{ADAGUC_PATH}/data/datasets/zarr/v3_unconsolidated_gzip_transposed.zarr</FilePath>
+    <Styles>zarrtest_reflectivity</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT5M" default="min">time</Dimension>
+    <Dimension name="z" units="km" default="min">elevation</Dimension>
+  </Layer>
+  <Layer type="database">
+    <Name>v3_blosc_temperature</Name>
+    <Variable>temperature</Variable>
+    <FilePath filter="">{ADAGUC_PATH}/data/datasets/zarr/v3_consolidated_blosc.zarr</FilePath>
+    <Styles>zarrtest_temperature</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT5M" default="min">time</Dimension>
+    <Dimension name="z" units="km" default="min">elevation</Dimension>
+  </Layer>
+  <Layer type="database">
+    <Name>v3_blosc_reflectivity</Name>
+    <Variable>reflectivity</Variable>
+    <FilePath filter="">{ADAGUC_PATH}/data/datasets/zarr/v3_consolidated_blosc.zarr</FilePath>
+    <Styles>zarrtest_reflectivity</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT5M" default="min">time</Dimension>
+    <Dimension name="z" units="km" default="min">elevation</Dimension>
+  </Layer>
+  <Layer type="database">
+    <Name>v3_numcodecs_temperature</Name>
+    <Variable>temperature</Variable>
+    <FilePath filter="">{ADAGUC_PATH}/data/datasets/zarr/v3_consolidated_numcodecs.zarr</FilePath>
+    <Styles>zarrtest_temperature</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT5M" default="min">time</Dimension>
+    <Dimension name="z" units="km" default="min">elevation</Dimension>
+  </Layer>
+  <Layer type="database">
+    <Name>v3_numcodecs_reflectivity</Name>
+    <Variable>reflectivity</Variable>
+    <FilePath filter="">{ADAGUC_PATH}/data/datasets/zarr/v3_consolidated_numcodecs.zarr</FilePath>
     <Styles>zarrtest_reflectivity</Styles>
     <Dimension name="time" units="ISO8601" interval="PT5M" default="min">time</Dimension>
     <Dimension name="z" units="km" default="min">elevation</Dimension>
