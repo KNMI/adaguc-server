@@ -357,6 +357,18 @@ int CAutoResource::configureAutoResource(CServerParams *srvParam, bool plain) {
       addXMLLayerToConfig(srvParam, cdfObject, variableNames, "", srvParam->internalAutoResourceLocation);
     }
 
+    // KNMI HDF5 lightning (LGT) files are read as flashes, their image grids are added as layers that read the file as grids
+    if (plain == false && cdfObject->getVariableNE("discharge1.event_type") != NULL) {
+      for (size_t imageNr = 1; cdfObject->getVariableNE(CT::printf("image%zu.image_data", imageNr)) != NULL; imageNr++) {
+        addXMLLayerToConfig(srvParam, cdfObject, {CT::printf("image%zu.image_data", imageNr)}, "", srvParam->internalAutoResourceLocation);
+        auto &gridLayer = srvParam->cfg->Layer.back();
+        gridLayer.RenderMethod.clear(); // Not point data like the flashes
+        CServerConfig::XMLE_DataReader *dataReader = addXmlObj(gridLayer.DataReader);
+        dataReader->elementValue = "HDF5";
+        dataReader->attr.mode = "grid";
+      }
+    }
+
     // Find derived wind parameters
     std::vector<std::string> detectStrings;
     for (size_t v = 0; v < variables.size(); v++) {

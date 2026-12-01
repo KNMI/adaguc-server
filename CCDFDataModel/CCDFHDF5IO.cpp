@@ -25,7 +25,9 @@
 
 #include "CCDFHDF5IO.h"
 
+#include <algorithm>
 #include <cinttypes>
+#include <cmath>
 #include <cstring>
 #include "CDFCopyData.h"
 
@@ -355,6 +357,8 @@ int CDFHDF5Reader::open(const char *fileName) {
     CDBDebug("list");
   }
   list(H5F_file, "");
+  // Set before the conversions: a conversion that reads data (like the KNMI LGT conversion) must not open and list the file again
+  fileIsOpen = true;
 
   if (b_EnableKNMIHDF5toCFConversion) {
     if (CCDFHDF5IO_DEBUG) {
@@ -371,7 +375,6 @@ int CDFHDF5Reader::open(const char *fileName) {
     int status = convertODIMHDF5toCF();
     if (status == 1) return 1;
   }
-  fileIsOpen = true;
   return 0;
 }
 int CDFHDF5Reader::close() {
@@ -429,6 +432,15 @@ int CDFHDF5Reader::_readVariableData(CDF::Variable *var, CDFType type, size_t *s
     if (open(fileName.c_str()) != 0) return -1;
   }
 
+  for (auto *dim: var->dimensionlinks) {
+    // Nothing to read when a dimension has length zero, like the discharges of a KNMI LGT file without discharges
+    if (dim->getSize() == 0) {
+      var->setSize(0);
+      var->setType(type);
+      return 0;
+    }
+  }
+
   if (CCDFHDF5IO_DEBUG) {
     CDBDebug("Reading %s --> %s with type %s", var->name.c_str(), var->orgName.c_str(), CDF::getCDFDataTypeName(type).c_str());
   }
@@ -476,7 +488,8 @@ int CDFHDF5Reader::_readVariableData(CDF::Variable *var, CDFType type, size_t *s
       if (CDF::allocateData(type, &var->data, var->getSize())) {
         throw(__LINE__);
       }
-      hid_t HDF5_memspace = H5Screate_simple(2, mem_count.data(), NULL);
+      var->setType(type);
+      hid_t HDF5_memspace = H5Screate_simple(ndims, mem_count.data(), NULL);
       H5Sselect_hyperslab(HDF5_memspace, H5S_SELECT_SET, mem_start.data(), NULL, mem_count.data(), NULL);
       H5Sselect_hyperslab(HDF5_dataspace, H5S_SELECT_SET, data_start.data(), NULL, data_count.data(), NULL);
       hid_t datasetType = cdfTypeToHDFType(type);
@@ -503,6 +516,15 @@ int CDFHDF5Reader::_readVariableData(CDF::Variable *var, CDFType type) {
   int status = 0;
   if (var->data != NULL) {
     return 0;
+  }
+
+  for (auto *dim: var->dimensionlinks) {
+    // Nothing to read when a dimension has length zero, like the discharges of a KNMI LGT file without discharges
+    if (dim->getSize() == 0) {
+      var->setSize(0);
+      var->setType(type);
+      return 0;
+    }
   }
 
   if (CCDFHDF5IO_DEBUG) {
@@ -534,7 +556,8 @@ int CDFHDF5Reader::_readVariableData(CDF::Variable *var, CDFType type) {
       if (CDF::allocateData(type, &var->data, var->getSize())) {
         throw(__LINE__);
       }
-      hid_t HDF5_memspace = H5Screate_simple(2, mem_count.data(), NULL);
+      var->setType(type);
+      hid_t HDF5_memspace = H5Screate_simple(ndims, mem_count.data(), NULL);
       H5Sselect_hyperslab(HDF5_memspace, H5S_SELECT_SET, mem_start.data(), NULL, mem_count.data(), NULL);
       H5Sselect_hyperslab(HDF5_dataspace, H5S_SELECT_SET, mem_start.data(), NULL, mem_count.data(), NULL);
       hid_t datasetType = cdfTypeToHDFType(type);
@@ -572,6 +595,8 @@ void CDFHDF5Reader::enableKNMIHDF5toCFConversion() {
 }
 
 void CDFHDF5Reader::enableKNMIHDF5UseEndTime() { CDFHDF5Reader::b_KNMIHDF5UseEndTime = true; }
+
+void CDFHDF5Reader::enableKNMIHDF5LightningGrid() { b_KNMIHDF5LightningGrid = true; }
 
 int CDFHDF5Reader::convertNWCSAFtoCF() {
   if (cdfObject->getAttributeNE("PROJECTION") == NULL) {
@@ -1294,6 +1319,11 @@ int CDFHDF5Reader::convertKNMIHDF5toCF() {
   } catch (int e) {
   }
 
+  // Lightning (LGT) files contain discharge events, these are converted to point data (flashes) instead of grids, unless the grids are asked for.
+  if (!b_KNMIHDF5LightningGrid && cdfObject->getVariableNE(CT::printf("discharge1%slatitude", CCDFHDF5IO_GROUPSEPARATOR).c_str()) != NULL) {
+    return convertKNMIHDF5LGTToCF(b_KNMIHDF5UseEndTime ? endTime : startTime);
+  }
+
   if (var == NULL) return 0;
   CDF::Dimension *dimX = var->dimensionlinks[1];
   CDF::Dimension *dimY = var->dimensionlinks[0];
@@ -1472,35 +1502,8 @@ int CDFHDF5Reader::convertKNMIHDF5toCF() {
     CDBDebug("Set grid_mapping for all variables");
   }
 
-  bool isPointType = false;
   for (size_t j = 0; j < cdfObject->variables.size(); j++) {
-    if (!cdfObject->variables[j]->name.ends_with(".event_type")) {
-      cdfObject->variables[j]->setAttributeText("ADAGUC_SKIP", "true");
-      // cdfObject->variables[j]->setAttributeText("ADAGUC_ORG_POINTTYPE", "byte")
-    } else {
-      cdfObject->setAttributeText("featureType", "point");
-      isPointType = true;
-    }
-  }
-  if (isPointType) {
-    auto dim0Var = cdfObject->getVariableNE("dim_0_0");
-    if (dim0Var != nullptr) {
-      dim0Var->removeAttribute("ADAGUC_SKIP");
-    }
-    auto lonVar = cdfObject->getVariableNE("discharge1.longitude");
-    auto latVar = cdfObject->getVariableNE("discharge1.latitude");
-    if ((latVar != NULL) && (lonVar != NULL)) {
-      latVar->name = "lat";
-      latVar->removeAttribute("ADAGUC_SKIP");
-      lonVar->name = "lon";
-      lonVar->removeAttribute("ADAGUC_SKIP");
-      dim0Var->name = "station";
-      auto dim0Dim = cdfObject->getDimensionNE("dim_0_0");
-      if (dim0Dim != nullptr) {
-        dim0Dim->name = "station";
-        CDBDebug("SIZE: %lu", dim0Dim->getSize());
-      }
-    }
+    cdfObject->variables[j]->setAttributeText("ADAGUC_SKIP", "true");
   }
 
   if (isForecastData) {
@@ -1674,5 +1677,244 @@ int CDFHDF5Reader::convertKNMIHDF5toCF() {
     CDBDebug("convertKNMIHDF5toCF finished");
   }
 
+  return 0;
+}
+
+int CDFHDF5Reader::LGTFlashReader::readData(CDF::Variable *thisVar, size_t *start, size_t *count, ptrdiff_t *) {
+  auto it = values.find(thisVar);
+  if (it == values.end()) {
+    CDBError("No lightning flash values for variable %s", thisVar->name.c_str());
+    return 1;
+  }
+  const std::vector<double> &flashValues = it->second;
+  size_t first = 0;
+  size_t length = flashValues.size();
+  if (start != NULL && count != NULL && !thisVar->dimensionlinks.empty()) {
+    // The flash (station) dimension is the last dimension, the other dimensions (time) have length one
+    size_t flashDimIndex = thisVar->dimensionlinks.size() - 1;
+    first = start[flashDimIndex];
+    length = count[flashDimIndex];
+  }
+  if (first + length > flashValues.size()) {
+    CDBError("Requested flashes %zu to %zu of variable %s, only %zu available", first, first + length, thisVar->name.c_str(), flashValues.size());
+    return 1;
+  }
+  thisVar->allocateData(length);
+  return CDFCopyData(thisVar->data, thisVar->getType(), const_cast<double *>(flashValues.data()), CDF_DOUBLE, 0, first, length);
+}
+
+// Discharges at most this far apart in time and distance from a discharge of a flash belong to that flash
+static const double LGT_FLASH_MAX_SECONDS = 1.0;
+static const double LGT_FLASH_MAX_KM = 10.0;
+
+static double greatCircleDistanceKm(double lat1, double lon1, double lat2, double lon2) {
+  const double toRadians = M_PI / 180.0;
+  double dLat = (lat2 - lat1) * toRadians;
+  double dLon = (lon2 - lon1) * toRadians;
+  double a = sin(dLat / 2) * sin(dLat / 2) + cos(lat1 * toRadians) * cos(lat2 * toRadians) * sin(dLon / 2) * sin(dLon / 2);
+  return 2 * 6371.0 * atan2(sqrt(a), sqrt(1 - a));
+}
+
+/**
+ * Groups discharges into lightning flashes. A discharge joins the most recently started flash whose last discharge is at most
+ * LGT_FLASH_MAX_SECONDS and LGT_FLASH_MAX_KM away, otherwise it starts a new flash. Flashes of different storms can interleave.
+ * @return The discharge indices of each flash, in order of their first discharge
+ */
+static std::vector<std::vector<size_t>> groupDischargesIntoFlashes(const std::vector<double> &lat, const std::vector<double> &lon, const std::vector<double> &seconds) {
+  std::vector<std::vector<size_t>> flashes;
+  for (size_t discharge = 0; discharge < lat.size(); discharge++) {
+    std::vector<size_t> *joinFlash = nullptr;
+    for (auto flash = flashes.rbegin(); flash != flashes.rend(); ++flash) {
+      size_t previous = flash->back();
+      if (fabs(seconds[discharge] - seconds[previous]) <= LGT_FLASH_MAX_SECONDS &&
+          greatCircleDistanceKm(lat[previous], lon[previous], lat[discharge], lon[discharge]) <= LGT_FLASH_MAX_KM) {
+        joinFlash = &(*flash);
+        break;
+      }
+    }
+    if (joinFlash != nullptr) {
+      joinFlash->push_back(discharge);
+    } else {
+      flashes.push_back({discharge});
+    }
+  }
+  return flashes;
+}
+
+static int readAsDoubles(CDF::Variable *var, std::vector<double> &values) {
+  if (var->readData(CDF_DOUBLE) != 0) {
+    CDBError("Unable to read %s", var->name.c_str());
+    return 1;
+  }
+  values.assign((double *)var->data, (double *)var->data + var->getSize());
+  var->freeData();
+  return 0;
+}
+
+/**
+ * KNMI HDF5 lightning (LGT) files have a discharge1 group with one entry per discharge (latitude, longitude, current,
+ * event_type, time_offset, ...). This converts that group to ADAGUC point data (featureType=point) with one point per
+ * lightning flash: the discharges are grouped into flashes by time and distance (see groupDischargesIntoFlashes). A flash is
+ * placed at the middle of its first and last discharge. Its event_type is 4 (ground) when it has a ground stroke (4) or
+ * return stroke (5), otherwise 0 (cloud). time_offset is that of its first discharge, the other variables are those of its
+ * first ground stroke, or else its first discharge. The new variable discharge1.number_of_discharges has the number of
+ * discharges in the flash.
+ *
+ * latitude/longitude become lat/lon, the discharge dimension becomes the station dimension and each discharge variable gets
+ * a time dimension so it can be served as a point layer. All other variables, including the image grids, are skipped: a
+ * file is either point or grid data.
+ * @param isoTime The ISO8601 time to use for the time dimension
+ */
+int CDFHDF5Reader::convertKNMIHDF5LGTToCF(const std::string &isoTime) {
+  const std::string groupPrefix = CT::printf("discharge1%s", CCDFHDF5IO_GROUPSEPARATOR);
+  CDF::Variable *latVar = cdfObject->getVariableNE((groupPrefix + "latitude").c_str());
+  CDF::Variable *lonVar = cdfObject->getVariableNE((groupPrefix + "longitude").c_str());
+  if (latVar == NULL || lonVar == NULL || latVar->dimensionlinks.size() != 1 || lonVar->dimensionlinks.size() != 1 ||
+      latVar->dimensionlinks[0] != lonVar->dimensionlinks[0]) {
+    CDBError("Expected one dimensional %slatitude and %slongitude variables with the same dimension", groupPrefix.c_str(), groupPrefix.c_str());
+    return 1;
+  }
+
+  CTime ctime;
+  const char *timeUnits = "minutes since 2000-01-01 00:00:00";
+  if (ctime.init(timeUnits, "") != 0) {
+    CDBError("Could not initialize CTIME: %s", timeUnits);
+    return 1;
+  }
+  double timeOffset;
+  try {
+    timeOffset = ctime.dateToOffset(ctime.stringToDate(isoTime));
+  } catch (int e) {
+    CDBError("CTime Exception %s", CTime::getErrorMessage(e).c_str());
+    return 1;
+  }
+  CDF::Variable *timeVar = cdfObject->getDimVarOrCreate("time", 1, CDF_DOUBLE);
+  timeVar->allocateData();
+  ((double *)timeVar->data)[0] = timeOffset;
+  timeVar->setAttributeText("units", timeUnits);
+  timeVar->setAttributeText("standard_name", "time");
+  CDF::Dimension *timeDim = timeVar->dimensionlinks[0];
+
+  // The discharge dimension is the station dimension of the point data
+  CDF::Dimension *dischargeDim = latVar->dimensionlinks[0];
+  CDF::Variable *dischargeDimVar = cdfObject->getVariableNE(dischargeDim->name.c_str());
+  if (dischargeDimVar != NULL) dischargeDimVar->setName("station");
+  dischargeDim->setName("station");
+
+  // A file without discharges has one placeholder entry (all zeros, at 0N 0E), which is not a discharge
+  int numberOfDischarges = -1;
+  CDF::Variable *dischargeGroup = cdfObject->getVariableNE("discharge1");
+  CDF::Attribute *numberOfDischargesAttr = dischargeGroup != NULL ? dischargeGroup->getAttributeNE("number_discharges") : NULL;
+  if (numberOfDischargesAttr != NULL) numberOfDischargesAttr->getData(&numberOfDischarges, 1);
+
+  std::vector<CDF::Variable *> dischargeVariables;
+  for (auto *var: cdfObject->variables) {
+    if (var->isDimension || var == latVar || var == lonVar) continue;
+    if (var->name.starts_with(groupPrefix) && var->dimensionlinks.size() == 1 && var->dimensionlinks[0] == dischargeDim) {
+      dischargeVariables.push_back(var);
+    } else {
+      var->setAttributeText("ADAGUC_SKIP", "true");
+    }
+  }
+  CDF::Variable *numberOfDischargesVar = cdfObject->addVariable(new CDF::Variable(groupPrefix + "number_of_discharges", CDF_INT, {dischargeDim}, false));
+  numberOfDischargesVar->setAttributeText("long_name", "Number of discharges in the flash");
+
+  if (convertKNMIHDF5LGTDischargesToFlashes(groupPrefix, numberOfDischarges != 0, latVar, lonVar, dischargeVariables, numberOfDischargesVar) != 0) {
+    return 1;
+  }
+
+  latVar->setName("lat");
+  lonVar->setName("lon");
+  dischargeVariables.push_back(numberOfDischargesVar);
+  for (auto *var: dischargeVariables) {
+    var->dimensionlinks.insert(var->dimensionlinks.begin(), timeDim);
+  }
+
+  cdfObject->setAttributeText("featureType", "point");
+  return 0;
+}
+
+/**
+ * Replaces the discharges by lightning flashes, see convertKNMIHDF5LGTToCF. The lat, lon and discharge variables, and
+ * numberOfDischargesVar, are read from memory afterwards and the discharge dimension gets the number of flashes as length.
+ * @param hasDischarges false for a file without discharges: it has no flashes
+ */
+int CDFHDF5Reader::convertKNMIHDF5LGTDischargesToFlashes(const std::string &groupPrefix, bool hasDischarges, CDF::Variable *latVar, CDF::Variable *lonVar,
+                                                          const std::vector<CDF::Variable *> &dischargeVariables, CDF::Variable *numberOfDischargesVar) {
+  CDF::Variable *eventTypeVar = cdfObject->getVariableNE((groupPrefix + "event_type").c_str());
+  CDF::Variable *timeOffsetVar = cdfObject->getVariableNE((groupPrefix + "time_offset").c_str());
+  if (std::find(dischargeVariables.begin(), dischargeVariables.end(), eventTypeVar) == dischargeVariables.end() ||
+      std::find(dischargeVariables.begin(), dischargeVariables.end(), timeOffsetVar) == dischargeVariables.end()) {
+    CDBError("Expected %sevent_type and %stime_offset to group the discharges into flashes", groupPrefix.c_str(), groupPrefix.c_str());
+    return 1;
+  }
+
+  std::vector<double> lat, lon;
+  std::map<const CDF::Variable *, std::vector<double>> dischargeValues;
+  if (hasDischarges) {
+    if (readAsDoubles(latVar, lat) != 0 || readAsDoubles(lonVar, lon) != 0) return 1;
+    for (auto *var: dischargeVariables) {
+      if (readAsDoubles(var, dischargeValues[var]) != 0) return 1;
+      if (dischargeValues[var].size() != lat.size()) {
+        CDBError("%s has %zu values, expected %zu", var->name.c_str(), dischargeValues[var].size(), lat.size());
+        return 1;
+      }
+    }
+  }
+  const std::vector<double> &eventType = dischargeValues[eventTypeVar];
+  const std::vector<double> &seconds = dischargeValues[timeOffsetVar];
+
+  const int GROUND_STROKE = 4, RETURN_STROKE = 5, CLOUD = 0;
+  auto flashes = groupDischargesIntoFlashes(lat, lon, seconds);
+
+  lgtFlashReader = std::make_unique<LGTFlashReader>();
+  auto &flashValues = lgtFlashReader->values;
+  // Every variable gets a (possibly empty) list of flash values
+  for (auto *var: dischargeVariables) flashValues[var];
+  flashValues[latVar];
+  flashValues[lonVar];
+  flashValues[numberOfDischargesVar];
+  for (const auto &flash: flashes) {
+    size_t first = flash.front();
+    size_t last = flash.back();
+    // The discharge whose values represent the flash: its first ground stroke, or else its first return stroke or discharge
+    size_t representative = first;
+    for (auto preferredType: {RETURN_STROKE, GROUND_STROKE}) {
+      for (size_t discharge: flash) {
+        if (int(eventType[discharge]) == preferredType) {
+          representative = discharge;
+          break;
+        }
+      }
+    }
+    // The representative is a ground or return stroke when the flash has one
+    int representativeType = int(eventType[representative]);
+    int type = representativeType == GROUND_STROKE || representativeType == RETURN_STROKE ? GROUND_STROKE : CLOUD;
+
+    flashValues[latVar].push_back((lat[first] + lat[last]) / 2);
+    flashValues[lonVar].push_back((lon[first] + lon[last]) / 2);
+    for (auto *var: dischargeVariables) {
+      double value = dischargeValues[var][representative];
+      if (var == eventTypeVar) value = type;
+      if (var == timeOffsetVar) value = seconds[first];
+      flashValues[var].push_back(value);
+    }
+    flashValues[numberOfDischargesVar].push_back(flash.size());
+  }
+
+  CDF::Dimension *dischargeDim = latVar->dimensionlinks[0];
+  dischargeDim->setSize(flashes.size());
+  CDF::Variable *dischargeDimVar = cdfObject->getVariableNE(dischargeDim->name.c_str());
+  if (dischargeDimVar != NULL) {
+    dischargeDimVar->allocateData(flashes.size());
+    for (size_t j = 0; j < flashes.size(); j++) ((double *)dischargeDimVar->data)[j] = j;
+  }
+
+  for (auto &[constVar, values]: flashValues) {
+    CDF::Variable *var = const_cast<CDF::Variable *>(constVar);
+    var->freeData();
+    var->setCDFReaderPointer(NULL);
+    var->setCustomReader(lgtFlashReader.get());
+  }
   return 0;
 }

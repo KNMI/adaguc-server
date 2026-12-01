@@ -120,6 +120,9 @@ Configuration
     -   [FilePath](FilePath.md) (filter, maxquerylimit, ncml, retentionperiod, retentiontype) `<value>` -
         Mandatory, The directory to scan files with additional filter,
         or the file to use, or the OpenDAP url to use.
+    -   [DataReader](DataReader.md) (useendtime, mode) `<value>` -
+        Optional, the reader for the files (HDF5, GEOJSON, PNG or CSV).
+        With mode="grid" KNMI HDF5 lightning files are read as grids.
     -   [Dimension](Dimension.md)
         (name,interval,default,units,quantizeperiod,quantizemethod,hidden,fixvalue)
         `<value>` - Optional, Configure the dimensions (time,

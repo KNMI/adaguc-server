@@ -55,6 +55,16 @@ CDFObjectStore *_cdfObjectStore = nullptr;
 bool EXTRACT_HDF_NC_VERBOSE = false;
 
 /**
+ * True when the layer reads the image grids of KNMI HDF5 lightning (LGT) files instead of the lightning flashes, configured with
+ * <DataReader mode="grid">HDF5</DataReader>
+ */
+static bool readsKNMIHDF5LightningGrid(CDataSource *dataSource) {
+  if (dataSource == NULL || dataSource->cfgLayer == NULL || dataSource->cfgLayer->DataReader.empty()) return false;
+  const auto &dataReader = dataSource->cfgLayer->DataReader[0];
+  return dataReader.elementValue == "HDF5" && CT::equalsIgnoreCase(dataReader.attr.mode, "grid");
+}
+
+/**
  * Get a CDFReader based on information in the datasource. In the Layer element this can be configured with <DataReader>HDF5</DataReader>
  * @param dataSource The configured datasource or NULL pointer. NULL pointer defaults to a NetCDF/OPeNDAP reader
  */
@@ -75,6 +85,9 @@ CDFReader *CDFObjectStore::getCDFReader(CDataSource *dataSource, const char *fil
           if (CT::equalsIgnoreCase(dataSource->cfgLayer->DataReader[0].attr.useendtime, "true")) {
             hdf5Reader->enableKNMIHDF5UseEndTime();
           }
+        }
+        if (readsKNMIHDF5LightningGrid(dataSource)) {
+          hdf5Reader->enableKNMIHDF5LightningGrid();
         }
       } else if (dataSource->cfgLayer->DataReader[0].elementValue == ("GEOJSON")) {
         if (CDFOBJECTSTORE_DEBUG) {
@@ -189,6 +202,10 @@ CDFObject *CDFObjectStore::getCDFObject(CDataSource *dataSource, const char *fil
 
 CDFObject *CDFObjectStore::getCDFObject(CDataSource *dataSource, CServerParams *srvParams, const char *fileName, bool plain, const bool cached) {
   std::string uniqueIDForFile = fileName;
+  // The same lightning file is read as flashes or as grids, keep both apart in the cache
+  if (readsKNMIHDF5LightningGrid(dataSource)) {
+    uniqueIDForFile += "#lightninggrid";
+  }
 
   if (srvParams == NULL && dataSource != NULL) {
     srvParams = dataSource->srvParams;

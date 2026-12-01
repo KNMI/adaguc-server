@@ -1090,11 +1090,14 @@ struct CServerConfig : CXMLObjectInterface {
   };
   struct XMLE_DataReader : CXMLObjectInterface {
     struct Cattr {
-      std::string useendtime;
+      std::string useendtime, mode;
     } attr;
     bool addAttribute(const attribute &attrCfg) {
       if ("useendtime" == attrCfg.name) {
         attr.useendtime = attrCfg.value;
+        return true;
+      } else if ("mode" == attrCfg.name) {
+        attr.mode = attrCfg.value;
         return true;
       }
       return false;

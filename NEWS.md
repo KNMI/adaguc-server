@@ -1,6 +1,12 @@
 **Version X.Y.Z**
 
--
+- KNMI HDF5 lightning (LGT) files are read as point data with one point per lightning flash, with one layer per discharge variable (`discharge1.current`, `discharge1.event_type`, `discharge1.number_stations`, ...). The discharges of the `discharge1` group are grouped into flashes: a discharge at most 1 second and 10 km from a discharge of a flash belongs to that flash. A flash is placed at the middle of its first and last discharge. Its `discharge1.event_type` is 4 (ground flash) when it has a ground stroke (4) or return stroke (5), otherwise 0 (cloud flash). `discharge1.time_offset` is that of its first discharge, the other variables are those of its first ground stroke, or else its first discharge. The new variable `discharge1.number_of_discharges` is the number of discharges in the flash.
+  - The image grids in these files (`image1.image_data`: number of discharges per km², `image2.image_data`: only cloud to ground) are read by a layer with `<DataReader mode="grid">HDF5</DataReader>`, see [DataReader](/doc/configuration/DataReader.md). The flashes and the grids of the same file can be combined in one request. Autowms (`source=`) lists the grids too, as layers `image1.image_data` and `image2.image_data`.
+  - A file without discharges (`number_discharges = 0`) has no flashes: the placeholder entry in such a file at 0°N 0°E is not drawn.
+- Added the example dataset [LGT_NL25_LAM_05M](/data/config/datasets/LGT_NL25_LAM_05M.xml) with a layer `lightning` that draws the flashes as lightning bolts (ground flashes yellow, cloud flashes blue), and the layers `lightning_count_all` and `lightning_count_cg` with the grids. It reads the files from `{ADAGUC_DATA_DIR}/lgt/`.
+- Fixed the HDF5 reader opening and listing a file again when a KNMI HDF5 conversion read data while the file was being opened.
+- Fixed the HDF5 reader not setting the data type of a variable that is read in another type than its own: point data from HDF5 that is not stored as float, like `discharge1.event_type` (unsigned byte), was not drawn and gave `nodata` in GetFeatureInfo.
+- Fixed the HDF5 reader always using two dimensions for the memory space: reading a one dimensional dataset read past the end of an array, and a dataset with more than two dimensions was read wrongly.
 
 **Version 10.1.0 - 2026-11-25**
 
