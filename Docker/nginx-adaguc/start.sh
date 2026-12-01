@@ -3,8 +3,10 @@ export > /etc/envvars
 trap "sv stop crond; sv stop nginx; exit" TERM
 
 if [ ! -f /cert/dhparam.pem ]; then
-    echo "No dhparam file found."
-    openssl dhparam -out /cert/dhparam.pem 2048
+    echo "Initializing standard ffdhe2048 DH parameters."
+    # Use a predefined safe-prime group instead of searching for a new prime.
+    openssl genpkey -genparam -algorithm DH \
+        -pkeyopt group:ffdhe2048 -out /cert/dhparam.pem
 fi
 
 if [ ! -f /cert/privkey.pem ]; then
