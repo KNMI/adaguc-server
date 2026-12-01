@@ -1472,8 +1472,35 @@ int CDFHDF5Reader::convertKNMIHDF5toCF() {
     CDBDebug("Set grid_mapping for all variables");
   }
 
+  bool isPointType = false;
   for (size_t j = 0; j < cdfObject->variables.size(); j++) {
-    cdfObject->variables[j]->setAttributeText("ADAGUC_SKIP", "true");
+    if (!cdfObject->variables[j]->name.ends_with(".event_type")) {
+      cdfObject->variables[j]->setAttributeText("ADAGUC_SKIP", "true");
+      // cdfObject->variables[j]->setAttributeText("ADAGUC_ORG_POINTTYPE", "byte")
+    } else {
+      cdfObject->setAttributeText("featureType", "point");
+      isPointType = true;
+    }
+  }
+  if (isPointType) {
+    auto dim0Var = cdfObject->getVariableNE("dim_0_0");
+    if (dim0Var != nullptr) {
+      dim0Var->removeAttribute("ADAGUC_SKIP");
+    }
+    auto lonVar = cdfObject->getVariableNE("discharge1.longitude");
+    auto latVar = cdfObject->getVariableNE("discharge1.latitude");
+    if ((latVar != NULL) && (lonVar != NULL)) {
+      latVar->name = "lat";
+      latVar->removeAttribute("ADAGUC_SKIP");
+      lonVar->name = "lon";
+      lonVar->removeAttribute("ADAGUC_SKIP");
+      dim0Var->name = "station";
+      auto dim0Dim = cdfObject->getDimensionNE("dim_0_0");
+      if (dim0Dim != nullptr) {
+        dim0Dim->name = "station";
+        CDBDebug("SIZE: %lu", dim0Dim->getSize());
+      }
+    }
   }
 
   if (isForecastData) {
