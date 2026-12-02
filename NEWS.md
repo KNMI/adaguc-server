@@ -1,6 +1,6 @@
 **Version X.Y.Z**
 
--
+- Reading a part of a grid, for tiles with `optimizeextent="true"`, no longer misses cells at the date line, at the edge of a satellite disk and for grids from 0 to 360 degrees.
 
 **Version 10.1.0 - 2026-11-25**
 
