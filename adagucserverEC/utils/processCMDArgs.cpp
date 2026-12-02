@@ -21,6 +21,7 @@ static struct option long_options[] = {{"updatedb", no_argument, 0, 0},
                                        {"config", required_argument, 0, 0},
                                        {"createtiles", no_argument, 0, 0},
                                        {"updatelayermetadata", no_argument, 0, 0},
+                                       {"listdatasets", no_argument, 0, 0},
                                        {"tailpath", required_argument, 0, 0},
                                        {"path", required_argument, 0, 0},
                                        {"rescan", no_argument, 0, 0},
@@ -39,6 +40,9 @@ static struct option long_options[] = {{"updatedb", no_argument, 0, 0},
                                        {"lint", no_argument, 0, 0},
                                        {NULL, 0, NULL, 0}};
 
+static void logNothing(const char *) {}
+static void logToStandardError(const char *message) { fprintf(stderr, "%s", message); }
+
 int processCMDArgs(int argc, char **argv, char **) {
 
   /* Initialize error functions */
@@ -51,6 +55,7 @@ int processCMDArgs(int argc, char **argv, char **) {
   int scanFlags = 0;
   int configSet = 0;
   bool getlayers = false;
+  bool listDatasets = false;
   bool automaticallyFindMatchingDataset = false;
   bool verbose = false;
   std::string tailPath, layerPathToScan;
@@ -76,6 +81,9 @@ int processCMDArgs(int argc, char **argv, char **) {
 
       if (strncmp(long_options[opt_idx].name, "updatelayermetadata", 19) == 0) {
         scanFlags += CDBUPDATE_LAYER_METADATA;
+      }
+      if (strncmp(long_options[opt_idx].name, "listdatasets", 12) == 0) {
+        listDatasets = true;
       }
 
       if (strncmp(long_options[opt_idx].name, "test", 4) == 0) {
@@ -144,6 +152,28 @@ int processCMDArgs(int argc, char **argv, char **) {
   }
 
   int status = -1; /* exit status. Tests should fail if exit status is not set: -1 is never OK. */
+
+  /* The datasets of all enabled Dataset elements, on disk and on S3: the file name of each on a line */
+  if (listDatasets) {
+    // Only the names are written to the standard output
+    setErrorFunction(logToStandardError);
+    setWarningFunction(logNothing);
+    setDebugFunction(logNothing);
+    CRequest request;
+    request.getServerParams()->verbose = false;
+    if (setCRequestConfigFromEnvironment(&request) != 0) {
+      CDBError("Unable to read configuration file");
+      return 1;
+    }
+    std::set<std::string> datasetNames;
+    for (const auto &dataset: getEnabledDatasetsConfigurations(request.getServerParams())) {
+      // A dataset on disk is given by its file name, one in a folder with its folder: mybucket/radar.xml
+      const std::string name = CT::startsWith(dataset, "/") ? CT::basename(dataset) : dataset;
+      // A dataset that is in several directories is read from the first one
+      if (datasetNames.insert(name).second) printf("%s\n", name.c_str());
+    }
+    return 0;
+  }
 
   if (((scanFlags & CDBFILESCANNER_LINTDATASET) == CDBFILESCANNER_LINTDATASET) && configSet) {
     int status = lintDataset(configOption);

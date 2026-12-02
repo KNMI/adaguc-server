@@ -37,6 +37,7 @@ static const bool CREQUEST_DEBUG = false;
 #include "CConvertGeoJSON.h"
 #include "CCreateScaleBar.h"
 #include "CHandleMetadata.h"
+#include "CHandleAutoWMS.h"
 #include "CCreateTiles.h"
 #include "LayerTypeLiveUpdate/LayerTypeLiveUpdate.h"
 #include <CReadFile.h>
@@ -940,6 +941,11 @@ int CRequest::process_querystring() {
     if (uriKeyUpperCase == "STYLESHEET") {
       srvParam->styleSheet = uriValue;
     }
+    // The directory to list with SERVICE=AUTOWMS. An empty path lists the top level directories.
+    if (uriKeyUpperCase == "PATH") {
+      srvParam->autoWMSPath = uriValue;
+      srvParam->autoWMSPathIsSet = true;
+    }
     if (!uriValue.empty()) {
       if (uriKeyUpperCase == "COORDS") trajectoryCoords = uriValue;
       // BBOX Parameters
@@ -1332,6 +1338,8 @@ int CRequest::process_querystring() {
     srvParam->serviceType = SERVICE_WCS;
   else if (SERVICE == "METADATA")
     srvParam->serviceType = SERVICE_METADATA;
+  else if (SERVICE == "AUTOWMS")
+    srvParam->serviceType = SERVICE_AUTOWMS;
   else { // Service not recognised
     CDBError("ADAGUC Server: Parameter SERVICE invalid");
     dErrorOccured = 1;
@@ -1476,6 +1484,11 @@ int CRequest::process_querystring() {
     } else {
       // EXCEPTIONS not set in request
     }
+  }
+
+  // Lists the datasets and files that can be served: no dataset or file is opened for this
+  if (dErrorOccured == 0 && srvParam->serviceType == SERVICE_AUTOWMS) {
+    return CHandleAutoWMS().process(srvParam, REQUEST);
   }
 
   if (dErrorOccured == 0) {

@@ -271,3 +271,17 @@ The value limit applies separately to each parameter, not to the whole response.
 The existing database `maxquerylimit` also restricts dimension selections, and
 source files across all requested parameters must fit the file store's open-file
 capacity. Complex projected paths can hit a separate subdivision limit.
+
+## EDR for the datasets of a bucket
+
+The datasets of a bucket on S3, an [S3Bucket](../configuration/S3Bucket.md), have their own EDR service, with the name of
+the bucket before `/edr/`:
+
+```
+http://localhost:8080/mybucket/edr/collections
+http://localhost:8080/mybucket/edr/collections/<dataset>.<collection>/position?coords=POINT(5.2 52.0)
+```
+
+Its collections are the datasets of that bucket, named without the bucket, and all its links stay in `/mybucket/edr/`.
+`/edr/` has the datasets that are not in a bucket. A dataset of a bucket is scanned under its name with the bucket in
+front: `scripts/scan.sh -d mybucket/<dataset>.xml`.

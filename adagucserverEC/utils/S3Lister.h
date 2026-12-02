@@ -51,6 +51,7 @@ struct S3Directory {
 /** One page of an S3 ListObjectsV2 response that was requested with a delimiter. */
 struct S3ListPage {
   std::vector<std::string> prefixes; // The "subdirectories": keys up to and including the next slash
+  std::vector<std::string> keys;     // The objects directly below the prefix that was listed
   std::string nextContinuationToken; // Set when there are more pages
 };
 
@@ -69,7 +70,7 @@ std::string getS3Region(const std::string &fragment);
 /** Splits the location of a directory into its parts. Returns false if it is not a S3 directory. */
 bool parseS3Directory(const std::string &location, S3Directory &directory);
 
-/** Extracts the prefixes and the continuation token from the XML of a ListObjectsV2 response. */
+/** Extracts the prefixes, the keys of the objects and the continuation token from the XML of a ListObjectsV2 response. */
 S3ListPage parseS3ListPage(const std::string &xml);
 
 /**
@@ -107,5 +108,53 @@ bool hasConsolidatedMetadataV3(const std::string &zarrJson);
  * @throws int when the bucket cannot be listed
  */
 std::vector<std::string> listS3Stores(const std::string &location, const std::string &filter, const std::string &subDirectory = "");
+
+/** What lies directly below a S3 directory, by name and sorted: the Zarr stores, the other "subdirectories" and the objects */
+struct S3DirectoryListing {
+  std::vector<std::string> directories;
+  std::vector<std::string> stores;
+  std::vector<std::string> files;
+};
+
+/**
+ * Lists one level of a S3 directory, to browse it like a directory on disk. Names starting with a dot are left out.
+ * Signed like listS3Stores.
+ *
+ * @param location The directory, see S3Directory
+ * @param subDirectory Optional: the subdirectory of the location to list, relative to it
+ * @throws int when the bucket cannot be listed
+ */
+S3DirectoryListing listS3Directory(const std::string &location, const std::string &subDirectory = "");
+
+/**
+ * The location of the store at a path below a directory: for the directory https://host/bucket/a/#mode=zarr,s3 and the
+ * path b/c.zarr that is https://host/bucket/a/b/c.zarr#mode=zarr,s3.
+ *
+ * @param directoryLocation The directory, see S3Directory
+ * @param storePath The path of the store, relative to the directory
+ * @returns The location, or an empty string when the directory is not a S3 directory, or the path is not that of a store
+ * below the directory: it has to end in .zarr and cannot have empty parts, or parts starting with a dot.
+ */
+std::string getS3StoreLocation(const std::string &directoryLocation, const std::string &storePath);
+
+/**
+ * Reads an object that lies directly in a S3 directory, like a file in a directory on disk. Signed like listS3Stores.
+ *
+ * @param directoryLocation The directory, see S3Directory. For a directory without Zarr stores the mode can be just s3:
+ * https://host/bucket/config/#mode=s3
+ * @param name The name of the object in the directory, without slashes
+ * @param body Is set to the content of the object
+ * @returns The HTTP status: 200 when the object is read, 404 when it is not there. 0 when the request failed, the directory
+ * is not a S3 directory or the name is not a name in the directory; that is logged as a warning.
+ */
+long readS3File(const std::string &directoryLocation, const std::string &name, std::string &body);
+
+/**
+ * Splits the location of a file on S3 in its directory and its name, for readS3File. A file is written like a directory,
+ * without the slash at the end: https://host/bucket/config/includes/styles.xml#mode=s3
+ *
+ * @returns False when the location is not that of a file on S3
+ */
+bool parseS3FileLocation(const std::string &location, std::string &directoryLocation, std::string &name);
 
 #endif

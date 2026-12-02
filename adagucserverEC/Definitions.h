@@ -42,6 +42,7 @@
 #define SERVICE_WMS 1
 #define SERVICE_WCS 2
 #define SERVICE_METADATA 3
+#define SERVICE_AUTOWMS 4
 
 // Request options
 #define REQUEST_WMS_GETCAPABILITIES 1

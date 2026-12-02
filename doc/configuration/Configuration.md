@@ -19,9 +19,13 @@ Configuration
 -   [DataBase](DataBase.md) (parameters) - Mandatory, parameters is the
     attribute where database settings can be configured.
 -   [AutoResource](AutoResource.md) (enableautoopendap,enablelocalfile,enablecache)
-    -   [Dir](Dir.md) (basedir,prefix)
--   [Dataset](Dataset.md) (enabled,location) - Allows to load additional
+    -   [Dir](Dir.md) (basedir,prefix,name,hidden)
+-   [Dataset](Dataset.md) (enabled,location,hidden,name) - Allows to load additional
     configuration files via the URL using the dataset keyword
+-   [S3Bucket](S3Bucket.md) (name,location,configpath,datapath,region,hidden) - A bucket on S3
+    with datasets and Zarr stores
+-   [S3BucketList](S3Bucket.md#a-directory-with-buckets) (location) - A directory with a
+    configuration file for each S3Bucket, named after the bucket: the folder `buckets` of the datasets
 -   [Include](Include.md) - (location) - Include additional configuration
     files to the service
 -   [Logging](Logging.md) - (debug) - Configure the type of logging

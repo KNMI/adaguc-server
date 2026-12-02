@@ -131,6 +131,9 @@ app.include_router(wmsWcsRouter)
 app.include_router(autowms_router)
 app.include_router(opendapRouter)
 
+# EDR for the datasets of a bucket (S3Bucket): /<name of the bucket>/edr/. After the other routes: it matches any first part.
+app.mount("/{dataset_folder}/edr", edrApiApp)
+
 logging.info("Starting server on 0.0.0.0")
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import os
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, unquote, urlencode
 from adaguc.CGIRunner import HTTP_STATUSCODE_400_BAD_REQUEST
 from adaguc.CGIRunner import HTTP_STATUSCODE_404_NOT_FOUND
 from adaguc.CGIRunner import HTTP_STATUSCODE_422_UNPROCESSABLE_ENTITY
@@ -46,6 +46,19 @@ def build_query_string(params) -> str:
     return "&" + urlencode(pairs, quote_via=quote) if pairs else ""
 
 
+def is_autowms_request(query_string: str) -> bool:
+    """
+    True when adaguc-server would read SERVICE=AUTOWMS from this query string: it splits on &, decodes each parameter
+    and takes the key and the value without regard to case, the value up to a null character. The listing of files is
+    only served by the /autowms route, so that access to it can be restricted there.
+    """
+    for parameter in query_string.split("&"):
+        key, _, value = unquote(parameter).partition("=")
+        if key.upper() == "SERVICE" and value.partition("\x00")[0].upper() == "AUTOWMS":
+            return True
+    return False
+
+
 @wmsWcsRouter.get("/wms")
 @wmsWcsRouter.get("/wcs")
 @wmsWcsRouter.get("/adagucserver")
@@ -69,6 +82,9 @@ async def handle_wms(req: Request):
     # Encoding again can make the query string longer than the request url
     if len(query_string) > MAX_REQUEST_BYTES:
         return Response(content=f"Request parameters too large, maximum is {MAX_REQUEST_BYTES} bytes encoded", status_code=413)
+
+    if is_autowms_request(query_string):
+        return Response(content="SERVICE=AUTOWMS is served by /autowms", status_code=400)
 
     # Run adaguc-server
     status, data, headers = await adaguc_instance.runADAGUCServer(query_string, env=adagucenv, showLogOnError=False, showLog=False)

@@ -35,6 +35,8 @@
 #include "utils/StyleSheetValidation.h"
 #include "utils/StyleSheetHandler.h"
 #include "utils/lintDataset.h"
+#include "utils/S3Lister.h"
+#include "CServerError.h"
 
 CWMSExtensions::CWMSExtensions() {
   opacity = 100;
@@ -80,6 +82,40 @@ bool CServerParams::isAutoResourceEnabled() { return isAutoLocalFileResourceEnab
 
 bool checkIfPathHasValidTokens(const std::string &path) { return checkForValidTokens(path, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/_-+:. ,[]"); }
 
+std::string cleanRelativePath(const std::string &path) {
+  std::string cleanPath;
+  for (const auto &part: CT::split(path, "/")) {
+    if (part.empty()) continue;
+    cleanPath += (cleanPath.empty() ? "" : "/") + part;
+  }
+  return cleanPath;
+}
+
+std::string getDatasetFolder(const CServerConfig::XMLE_Dataset &dataset) {
+  const std::string name = cleanRelativePath(dataset.attr.name);
+  const auto slash = name.find_last_of('/');
+  return slash == std::string::npos ? "" : name.substr(0, slash);
+}
+
+bool splitDatasetFolder(const CServerConfig::XMLE_Configuration *cfg, const std::string &datasetName, std::string &folder, std::string &nameInFolder) {
+  folder = "";
+  nameInFolder = datasetName;
+  const auto slash = datasetName.find_last_of('/');
+  if (cfg == nullptr || slash == std::string::npos || slash + 1 == datasetName.size()) return false;
+  const std::string candidate = cleanRelativePath(datasetName.substr(0, slash));
+  if (candidate.empty() || !std::ranges::any_of(cfg->Dataset, [&candidate](const auto &dataset) { return getDatasetFolder(dataset) == candidate; })) return false;
+  folder = candidate;
+  nameInFolder = datasetName.substr(slash + 1);
+  return true;
+}
+
+bool isRealPathInDirectory(const std::string &realPath, const std::string &baseDirectory) {
+  if (baseDirectory.empty()) return false;
+  // /data/adaguc-data-other is not in /data/adaguc-data
+  const std::string baseDirectoryWithSlash = CT::endsWith(baseDirectory, "/") ? baseDirectory : baseDirectory + "/";
+  return realPath == baseDirectory || CT::startsWith(realPath, baseDirectoryWithSlash);
+}
+
 bool checkForValidTokens(const std::string &path, const std::string &validPATHTokens) {
   // Check for valid tokens
   size_t invalidPos = path.find_first_not_of(validPATHTokens);
@@ -97,6 +133,10 @@ bool checkForValidTokens(const std::string &path, const std::string &validPATHTo
 
 bool CServerParams::checkResolvePath(const std::string &path, std::string &outputtedResolvedPath) {
   if (cfg->AutoResource.size() > 0) {
+    // A store in a bucket of a S3BucketList is <bucket>/adaguc::data/<path>: that bucket is read now
+    const auto bucketEnd = path.find("/adaguc::data/");
+    if (bucketEnd != std::string::npos) addS3BucketOfList(path.substr(0, bucketEnd));
+
     // Needs to be configured otherwise it will be denied.
     if (cfg->AutoResource[0].Dir.size() == 0) {
       CDBDebug("No Dir elements defined");
@@ -108,9 +148,29 @@ bool CServerParams::checkResolvePath(const std::string &path, std::string &outpu
       return false;
     }
 
+    // The stores that the path can be in the S3 directories, these are looked at after the directories on disk
+    std::vector<std::string> s3StoreLocations;
+
     for (size_t d = 0; d < cfg->AutoResource[0].Dir.size(); d++) {
       const auto &dir = cfg->AutoResource[0].Dir[d];
       const std::string &dirPrefix = dir.attr.prefix;
+
+      if (isS3Directory(dir.attr.basedir)) {
+        // A S3 directory with a name: its stores are given with that name in front, which tells directories apart that
+        // have stores at the same path, like several buckets
+        const std::string dirName = cleanRelativePath(dir.attr.name);
+        if (!dirName.empty()) {
+          const std::string storeLocation = CT::startsWith(path, dirName + "/") ? getS3StoreLocation(dir.attr.basedir, path.substr(dirName.size() + 1)) : "";
+          if (!storeLocation.empty()) {
+            outputtedResolvedPath = storeLocation;
+            return true;
+          }
+          continue;
+        }
+        const std::string storeLocation = getS3StoreLocation(dir.attr.basedir, path);
+        if (!storeLocation.empty()) s3StoreLocations.push_back(storeLocation);
+        continue;
+      }
 
       char baseDir[PATH_MAX];
       if (realpath(dir.attr.basedir.c_str(), baseDir) == NULL) {
@@ -123,7 +183,8 @@ bool CServerParams::checkResolvePath(const std::string &path, std::string &outpu
         std::string pathToCheck = dirPrefix + "/" + path;
         // Make a realpath
         char szResolvedPath[PATH_MAX];
-        if (realpath(pathToCheck.c_str(), szResolvedPath) != NULL && CT::startsWith(szResolvedPath, baseDir)) {
+        // Inside the basedir: /data/adaguc-data-other is not inside /data/adaguc-data
+        if (realpath(pathToCheck.c_str(), szResolvedPath) != NULL && isRealPathInDirectory(szResolvedPath, baseDir)) {
           outputtedResolvedPath = szResolvedPath;
           return true;
         }
@@ -134,6 +195,15 @@ bool CServerParams::checkResolvePath(const std::string &path, std::string &outpu
         if (dirPrefix.empty()) {
           CDBDebug("prefix not defined");
         }
+      }
+    }
+
+    // The S3 directories without a name. With one of them the store is not looked up first: the reader reports it when it
+    // is not there. With more of them it is the first directory that has the store.
+    for (const auto &storeLocation: s3StoreLocations) {
+      if (s3StoreLocations.size() == 1 || isS3StoreComplete(storeLocation)) {
+        outputtedResolvedPath = storeLocation;
+        return true;
       }
     }
   } else {
@@ -292,6 +362,20 @@ static void substituteExtraEnvironment(std::string &configFileData, const std::v
 int CServerParams::parseConfigFile(const std::string &pszConfigFile) {
   StopWatch_Measure("CServerParams::parseConfigFile start %s", pszConfigFile.c_str());
   std::string configFileData;
+  // A file on S3, like an include of a dataset that is in a bucket
+  std::string s3Directory, s3FileName;
+  if (parseS3FileLocation(pszConfigFile, s3Directory, s3FileName)) {
+    if (readS3File(s3Directory, s3FileName, configFileData) != 200) {
+      // Where it is on S3 is in the log: an error goes to the client as it is
+      CDBError("Unable to read configuration file [%s] from S3", s3FileName.c_str());
+      return 1;
+    }
+    if (parseConfigData(configFileData, s3FileName) == 0) {
+      return 0;
+    }
+    CDBError("Invalid XML file %s", s3FileName.c_str());
+    return 1;
+  }
   try {
     configFileData = readFile(pszConfigFile);
   } catch (int e) {
@@ -299,8 +383,14 @@ int CServerParams::parseConfigFile(const std::string &pszConfigFile) {
     return 1;
   }
   StopWatch_Measure("CServerParams::parseConfigFile: File contents read.");
-  std::string datasetName = CT::basename(pszConfigFile);
+  if (parseConfigData(configFileData, CT::basename(pszConfigFile)) == 0) {
+    return 0;
+  }
+  CDBError("Invalid XML file %s", pszConfigFile.c_str());
+  return 1;
+}
 
+int CServerParams::parseConfigData(std::string configFileData, const std::string &datasetName) {
   try {
     substituteStandardEnvironment(configFileData);
 
@@ -327,11 +417,158 @@ int CServerParams::parseConfigFile(const std::string &pszConfigFile) {
     numXMLAttributesNotRecognized += lintConfiguredStyles(configFileData, datasetName);
   }
 
-  if (status == 0 && configObj.Configuration.size() == 1) {
-    return 0;
+  return status == 0 && configObj.Configuration.size() == 1 ? 0 : 1;
+}
+
+bool makeS3BucketDatasetAndDir(const CServerConfig::XMLE_S3Bucket &bucket, CServerConfig::XMLE_Dataset &dataset, bool &hasDataset, CServerConfig::XMLE_Dir &dir, bool &hasDir) {
+  hasDataset = hasDir = false;
+  const std::string name = cleanRelativePath(bucket.attr.name);
+  // The location is the URL of the bucket, or of a path in it. A fragment is not needed; only its region is used.
+  std::string url = CT::trim(bucket.attr.location);
+  std::string region = bucket.attr.region;
+  const auto hash = url.find('#');
+  if (hash != std::string::npos) {
+    for (const auto &parameter: CT::split(url.substr(hash + 1), "&")) {
+      if (region.empty() && CT::startsWith(parameter, "aws.region=")) region = parameter.substr(11);
+    }
+    url = url.substr(0, hash);
   }
-  CDBError("Invalid XML file %s", pszConfigFile.c_str());
-  return 1;
+  while (CT::endsWith(url, "/")) url.pop_back();
+  const std::string regionParameter = region.empty() ? "" : "&aws.region=" + region;
+  if (name.empty() || !isS3Directory(url + "/#mode=s3")) {
+    return false;
+  }
+  // The paths in the bucket, config and data when they are not given. An empty path leaves that part out.
+  const std::string configPath = cleanRelativePath(bucket.attr.hasConfigPath ? bucket.attr.configpath : "config");
+  const std::string dataPath = cleanRelativePath(bucket.attr.hasDataPath ? bucket.attr.datapath : "data");
+  if (!configPath.empty()) {
+    dataset.attr.name = name + "/adaguc::datasets";
+    dataset.attr.enabled = "true";
+    dataset.attr.hidden = bucket.attr.hidden;
+    dataset.attr.location = url + "/" + configPath + "/#mode=s3" + regionParameter;
+    hasDataset = true;
+  }
+  if (!dataPath.empty()) {
+    dir.attr.name = name + "/adaguc::data";
+    dir.attr.hidden = bucket.attr.hidden;
+    dir.attr.basedir = url + "/" + dataPath + "/#mode=zarr,s3" + regionParameter;
+    hasDir = true;
+  }
+  return true;
+}
+
+bool isS3BucketListName(const std::string &name) {
+  static const std::string allowed = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-:.";
+  return !name.empty() && name[0] != '.' && name.find_first_not_of(allowed) == std::string::npos;
+}
+
+void CServerParams::addS3Bucket(const CServerConfig::XMLE_S3Bucket &bucket, std::set<std::string> *takenFolders) {
+  CServerConfig::XMLE_Dataset dataset;
+  CServerConfig::XMLE_Dir dir;
+  bool hasDataset, hasDir;
+  if (!makeS3BucketDatasetAndDir(bucket, dataset, hasDataset, dir, hasDir)) {
+    CDBWarning("S3Bucket [%s] is skipped: it needs a name and the http(s) URL of a bucket as location", bucket.attr.name.c_str());
+    return;
+  }
+  const std::string name = cleanRelativePath(bucket.attr.name);
+  const bool isTaken = takenFolders != nullptr ? takenFolders->contains(name) : std::ranges::any_of(cfg->Dataset, [&name](const auto &other) { return getDatasetFolder(other) == name; });
+  if (isTaken) {
+    CDBWarning("S3Bucket [%s] is skipped: there is already a bucket or Dataset with that name", name.c_str());
+    return;
+  }
+  if (hasDataset) {
+    cfg->Dataset.push_back(dataset);
+    if (takenFolders != nullptr) takenFolders->insert(name);
+  }
+  // The stores of a bucket are served like files, when that is configured
+  if (hasDir && !cfg->AutoResource.empty()) cfg->AutoResource[0].Dir.push_back(dir);
+}
+
+void CServerParams::addS3Buckets() {
+  if (cfg == nullptr) return;
+  // A copy: adding a bucket does not change what is gone over
+  const std::vector<CServerConfig::XMLE_S3Bucket> buckets = cfg->S3Bucket;
+  for (const auto &bucket: buckets) {
+    addS3Bucket(bucket);
+  }
+}
+
+bool CServerParams::addS3BucketFile(const std::string &file, const std::string &name, std::set<std::string> *takenFolders) {
+  std::string fileData;
+  try {
+    fileData = readFile(file);
+  } catch (int e) {
+    return false;
+  }
+  substituteStandardEnvironment(fileData);
+  CServerConfig bucketConfig;
+  if (parseConfig(&bucketConfig, fileData, CT::basename(file)) != 0 || bucketConfig.Configuration.size() != 1) {
+    // A file that cannot be read as a bucket is left out: its errors are not those of the request
+    resetErrors();
+    CDBWarning("Invalid bucket configuration [%s]", file.c_str());
+    return true;
+  }
+  // Only its bucket is read, and that is named after the file
+  const auto &buckets = bucketConfig.Configuration[0].S3Bucket;
+  if (buckets.empty()) return true;
+  if (buckets.size() > 1) {
+    CDBWarning("Only the first S3Bucket of [%s] is used: a file has one bucket, named after the file", file.c_str());
+  }
+  CServerConfig::XMLE_S3Bucket bucket = buckets[0];
+  if (!bucket.attr.name.empty() && bucket.attr.name != name) {
+    CDBWarning("The name [%s] of the S3Bucket in [%s] is not used: the bucket is named [%s] after its file", bucket.attr.name.c_str(), file.c_str(), name.c_str());
+  }
+  bucket.attr.name = name;
+  addS3Bucket(bucket, takenFolders);
+  return true;
+}
+
+void CServerParams::addS3BucketOfList(const std::string &name) {
+  if (cfg == nullptr || allS3BucketListsRead || cfg->S3BucketList.empty() || !isS3BucketListName(name)) return;
+  // Each name is looked for once, also when there is no bucket with that name
+  if (!s3BucketListNamesRead.insert(name).second) return;
+  for (const auto &bucketList: cfg->S3BucketList) {
+    if (bucketList.attr.location.empty()) continue;
+    if (addS3BucketFile(bucketList.attr.location + "/" + name + ".xml", name)) return;
+  }
+}
+
+void CServerParams::addS3BucketOfDataset(const std::string &datasetName) {
+  const auto slash = datasetName.find_last_of('/');
+  if (slash == std::string::npos) return;
+  addS3BucketOfList(cleanRelativePath(datasetName.substr(0, slash)));
+}
+
+void CServerParams::addAllS3BucketsOfLists() {
+  if (cfg == nullptr || allS3BucketListsRead) return;
+  allS3BucketListsRead = true;
+  if (cfg->S3BucketList.empty()) return;
+  // The folders that are taken, to not go over all Dataset elements for each bucket
+  std::set<std::string> takenFolders;
+  for (const auto &dataset: cfg->Dataset) {
+    takenFolders.insert(getDatasetFolder(dataset));
+  }
+  for (const auto &bucketList: cfg->S3BucketList) {
+    if (bucketList.attr.location.empty()) continue;
+    // A directory that is not there has no buckets
+    std::vector<std::string> files;
+    try {
+      files = CDirReader::listDir(bucketList.attr.location.c_str(), false, "^.*\\.xml$");
+    } catch (...) {
+    }
+    std::sort(files.begin(), files.end());
+    for (const auto &file: files) {
+      const std::string fileName = CT::basename(file);
+      const std::string name = fileName.substr(0, fileName.size() - 4);
+      if (!isS3BucketListName(name)) {
+        CDBWarning("The bucket configuration [%s] is skipped: the name of a bucket has only letters, digits and _ - : .", file.c_str());
+        continue;
+      }
+      // A bucket that a request asked for is there already, and the first directory with a name has the bucket
+      if (!s3BucketListNamesRead.insert(name).second) continue;
+      addS3BucketFile(file, name, &takenFolders);
+    }
+  }
 }
 
 // Returns the real path of a directory with a trailing slash, or empty when it does not exist

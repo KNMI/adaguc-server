@@ -470,7 +470,9 @@ namespace Zarr {
             CDBError("Unable to read [%s]: %s", transfer->url.c_str(), transfer->errorBuffer[0] != 0 ? transfer->errorBuffer : curl_easy_strerror(result));
             status = 1;
           } else {
-            CDBError("Unable to read [%s]: HTTP status %ld: %s", transfer->url.c_str(), httpStatus, transfer->body.substr(0, 300).c_str());
+            // The answer of the server is only logged: on S3 it can hold the access key id, and an error goes to the client
+            CDBWarning("Answer for [%s]: %s", transfer->url.c_str(), transfer->body.substr(0, 300).c_str());
+            CDBError("Unable to read [%s]: HTTP status %ld", transfer->url.c_str(), httpStatus);
             status = 1;
           }
         }
@@ -520,7 +522,11 @@ namespace Zarr {
         long httpStatus = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
         if (result != CURLE_OK || httpStatus != 200) {
-          CDBError("Unable to list [%s]: %s", url.c_str(), result != CURLE_OK ? curl_easy_strerror(result) : ("HTTP status " + std::to_string(httpStatus) + ": " + body.substr(0, 300)).c_str());
+          // The answer of the server is only logged: on S3 it can hold the access key id, and an error goes to the client
+          if (result == CURLE_OK) {
+            CDBWarning("Answer for [%s]: %s", url.c_str(), body.substr(0, 300).c_str());
+          }
+          CDBError("Unable to list [%s]: %s", url.c_str(), result != CURLE_OK ? curl_easy_strerror(result) : ("HTTP status " + std::to_string(httpStatus)).c_str());
           status = 1;
           break;
         }

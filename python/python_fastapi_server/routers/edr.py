@@ -19,7 +19,7 @@ from edr_pydantic.capabilities import (
 )
 from edr_pydantic.collections import Collection, Collections
 from edr_pydantic.link import Link
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
@@ -31,13 +31,13 @@ from .edr_position import router as position_router
 from .edr_instances import router as instances_router
 from .edr_trajectory import router as trajectory_router
 
-from .utils.edr_utils import generate_max_age, get_collectioninfo_from_md, get_instance, get_metadata
-from .utils.utils import get_base_url
+from .utils.edr_utils import generate_max_age, get_collectioninfo_from_md, get_edr_base_url, get_instance, get_metadata, set_edr_dataset_folder
 
 logger = logging.getLogger(__name__)
 logger.debug("Starting EDR")
 
-edrApiApp = FastAPI(redirect_slashes=False, debug=False)
+# The app is mounted at /edr, and at /{dataset_folder}/edr for the datasets of a bucket: the dependency remembers the folder
+edrApiApp = FastAPI(redirect_slashes=False, debug=False, dependencies=[Depends(set_edr_dataset_folder)])
 edrApiApp.include_router(cube_router)
 edrApiApp.include_router(position_router)
 edrApiApp.include_router(trajectory_router)
@@ -81,7 +81,7 @@ async def rest_get_edr_collections(request: Request, response: Response):
     GET /collections, returns all available collections
     """
     links: list[Link] = []
-    base_url = get_base_url(request)
+    base_url = get_edr_base_url(request)
     collection_url = base_url + "edr/collections"
     self_link = Link(href=collection_url, rel="self", type="application/json")
 
@@ -121,7 +121,7 @@ async def rest_get_edr_collection_by_id(collection_name: str, req: Request, resp
     GET Returns the most recent EDR collection for given collection id
     """
 
-    base_url = get_base_url(req)
+    base_url = get_edr_base_url(req)
 
     # Query metadata to find last reference time
     metadata = await get_metadata(collection_name, response=response)
@@ -151,7 +151,7 @@ async def rest_get_edr_landing_page(request: Request):
     title = cfg.get("title")
     keywords = cfg.get("keywords")
 
-    base_url = get_base_url(request)
+    base_url = get_edr_base_url(request)
     # The landing page is /edr/, with a trailing slash: /edr is not routed
     landingpage_url = f"{base_url}edr/"
     conformance_url = f"{base_url}edr/conformance"

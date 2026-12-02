@@ -559,6 +559,9 @@ int COpenDAPHandler::handleOpenDAPRequest(const char *path, const char *_query, 
 
     // Check if DATASET is enabled
     if (hasFoundDataSetOrAutoResource == false) {
+      // The datasets of a bucket of a S3BucketList: that of this dataset, or all when there is no other Dataset
+      srvParam->addS3BucketOfDataset(dataURL);
+      if (srvParam->cfg->Dataset.empty()) srvParam->addAllS3BucketsOfLists();
       for (size_t j = 0; j < srvParam->cfg->Dataset.size(); j++) {
         if (srvParam->cfg->Dataset[j].attr.enabled == "true" && srvParam->cfg->Dataset[j].attr.location.empty() == false) {
           srvParam->datasetLocation = dataURL;

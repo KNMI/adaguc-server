@@ -7,6 +7,7 @@
 #include "CServerParams.h"
 #include "CStopWatch.h"
 #include <sys/stat.h>
+#include "utils/S3Lister.h"
 
 int CAutoResource::configure(CServerParams *srvParam, bool plain) {
   int status;
@@ -27,16 +28,18 @@ int CAutoResource::configureDataset(CServerParams *srvParam, bool) {
   if (srvParam->datasetLocation.empty() == false) {
     // datasetLocation is usually an inspire dataset unique identifier
 
+    // A dataset in a bucket of a S3BucketList, like mybucket/radar: that bucket is read now
+    srvParam->addS3BucketOfDataset(srvParam->datasetLocation);
+
     // Check if dataset extension is enabled
-    bool datasetEnabled = false;
-
-    for (size_t j = 0; j < srvParam->cfg->Dataset.size(); j++) {
-
-      if (srvParam->cfg->Dataset[j].attr.enabled == "true" && srvParam->cfg->Dataset[j].attr.location.empty() == false) {
-
-        datasetEnabled = true;
-        break;
-      }
+    const auto isDatasetEnabled = [srvParam]() {
+      return std::ranges::any_of(srvParam->cfg->Dataset, [](const auto &dataset) { return dataset.attr.enabled == "true" && !dataset.attr.location.empty(); });
+    };
+    bool datasetEnabled = isDatasetEnabled();
+    if (datasetEnabled == false) {
+      // The buckets of a S3BucketList have datasets too
+      srvParam->addAllS3BucketsOfLists();
+      datasetEnabled = isDatasetEnabled();
     }
 
     if (datasetEnabled == false) {
@@ -48,25 +51,49 @@ int CAutoResource::configureDataset(CServerParams *srvParam, bool) {
       CDBError("Invalid dataset name. ");
       return 1;
     }
-    std::string internalDatasetLocation = srvParam->datasetLocation;
+    // A dataset in a folder, like mybucket/radar, is only looked for in the Dataset elements of that folder
+    std::string datasetFolder, internalDatasetLocation;
+    const bool isInFolder = splitDatasetFolder(srvParam->cfg, srvParam->datasetLocation, datasetFolder, internalDatasetLocation);
 
     CT::replaceSelf(internalDatasetLocation, ":", "_");
     CT::replaceSelf(internalDatasetLocation, "/", "_");
 
     std::string datasetConfigFile = "";
-    for (size_t j = 0; j < srvParam->cfg->Dataset.size(); j++) {
-      std::string testDataSet = srvParam->cfg->Dataset[j].attr.location;
+    // The configuration of a dataset in a directory on S3
+    std::string datasetConfigData;
+    // Looks for the dataset in the Dataset elements from the given one on
+    const auto findDataset = [&](size_t firstDataset) {
+      for (size_t j = firstDataset; j < srvParam->cfg->Dataset.size(); j++) {
+        std::string testDataSet = srvParam->cfg->Dataset[j].attr.location;
+        if (isInFolder && getDatasetFolder(srvParam->cfg->Dataset[j]) != datasetFolder) continue;
 
-      CT::printfconcat(testDataSet, "/%s.xml", internalDatasetLocation.c_str());
+        if (isS3Directory(testDataSet)) {
+          datasetConfigFile = internalDatasetLocation + ".xml";
+          if (readS3File(testDataSet, datasetConfigFile, datasetConfigData) == 200) {
+            break;
+          }
+          datasetConfigFile = "";
+          continue;
+        }
 
-      // Check whether this config file exists.
-      struct stat stFileInfo;
-      if (stat(testDataSet.c_str(), &stFileInfo) != 0) {
-        continue;
-      } else {
-        datasetConfigFile = testDataSet;
-        break;
+        CT::printfconcat(testDataSet, "/%s.xml", internalDatasetLocation.c_str());
+
+        // Check whether this config file exists.
+        struct stat stFileInfo;
+        if (stat(testDataSet.c_str(), &stFileInfo) != 0) {
+          continue;
+        } else {
+          datasetConfigFile = testDataSet;
+          break;
+        }
       }
+    };
+    findDataset(0);
+    if (datasetConfigFile.empty() && !isInFolder) {
+      // A dataset without folder is read from the first Dataset that has it: the buckets of a S3BucketList come last
+      const size_t numDatasets = srvParam->cfg->Dataset.size();
+      srvParam->addAllS3BucketsOfLists();
+      findDataset(numDatasets);
     }
 
     if (datasetConfigFile.length() == 0) {
@@ -80,7 +107,7 @@ int CAutoResource::configureDataset(CServerParams *srvParam, bool) {
     }
 
     // Add the dataset file to the current configuration
-    int status = srvParam->parseConfigFile(datasetConfigFile);
+    int status = datasetConfigData.empty() ? srvParam->parseConfigFile(datasetConfigFile) : srvParam->parseConfigData(datasetConfigData, datasetConfigFile);
     if (status != 0) {
       CDBError("Invalid dataset configuration file.");
       return 1;

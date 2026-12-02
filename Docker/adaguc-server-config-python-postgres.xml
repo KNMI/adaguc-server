@@ -35,15 +35,18 @@
   <Include location="{ADAGUC_PATH}/data/config/includes/DefaultStyles.include.xml"/>
 
   <AutoResource enableautoopendap="true" enablelocalfile="true">
-    <Dir basedir="{ADAGUC_AUTOWMS_DIR}" prefix="{ADAGUC_AUTOWMS_DIR}/"/>
-    <Dir basedir="{ADAGUC_DATA_DIR}" prefix="{ADAGUC_DATA_DIR}/"/>
+    <Dir name="adaguc::autowms" basedir="{ADAGUC_AUTOWMS_DIR}" prefix="{ADAGUC_AUTOWMS_DIR}/"/>
+    <Dir name="adaguc::data" basedir="{ADAGUC_DATA_DIR}" prefix="{ADAGUC_DATA_DIR}/"/>
     <ImageText attribute="source"></ImageText>
   </AutoResource>
 
   <Dataset enabled="true" location="{ADAGUC_DATASET_DIR}"/>
-  <Dataset enabled="true" location="/adaguc/adaguc-datasets-internal/"/>
+  <Dataset enabled="true" location="/adaguc/adaguc-datasets-internal/" hidden="true"/>
 
   <OpenDAP enabled="true" path="adagucopendap"/>
+
+  <!-- Buckets on S3 with datasets and data: each *.xml file in the folder buckets of the datasets has a S3Bucket element and is named after the bucket, see doc/configuration/S3Bucket.md -->
+  <S3BucketList location="{ADAGUC_DATASET_DIR}/buckets"/>
 
   <!-- End of configuration /-->
 </Configuration>

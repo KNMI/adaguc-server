@@ -30,6 +30,7 @@
 #include "GridFileWriters/AAIGridWriter.h"
 #include "GridFileWriters/GeoTiffWriter.h"
 #include "utils/S3Lister.h"
+#include "CHandleAutoWMS.h"
 #include "CDirReader.h"
 
 // To test this file do in the ./bin folder of adaguc-server:
@@ -1281,7 +1282,215 @@ TEST(listResponse, S3Lister) {
   CHECK(last.prefixes.size() == 1);
   CHECK_EQUAL(std::string(""), last.nextContinuationToken);
 
+  // The objects directly below the prefix, like the dataset configurations in a directory
+  CHECK(first.keys.size() == 1);
+  CHECK_EQUAL(std::string("timesteps/readme.txt"), first.keys[0]);
+  CHECK(last.keys.size() == 0);
+
   CHECK(parseS3ListPage("<ListBucketResult><KeyCount>0</KeyCount><IsTruncated>false</IsTruncated></ListBucketResult>").prefixes.size() == 0);
+}
+
+TEST(storeBelowADirectory, S3Lister) {
+  // The store that source=<path> opens in a <Dir> on S3
+  const std::string directory = "https://host:7443/radar/timesteps/#mode=zarr,s3&aws.region=eu-west-1";
+  CHECK_EQUAL(std::string("https://host:7443/radar/timesteps/RAD_1.zarr#mode=zarr,s3&aws.region=eu-west-1"), getS3StoreLocation(directory, "RAD_1.zarr"));
+  CHECK_EQUAL(std::string("https://host:7443/radar/timesteps/2024/05/RAD_1.zarr#mode=zarr,s3&aws.region=eu-west-1"), getS3StoreLocation(directory, "/2024/05/RAD_1.zarr/"));
+  CHECK_EQUAL(std::string("https://host/radar/RAD_1.zarr#mode=zarr,s3"), getS3StoreLocation("https://host/radar/#mode=zarr,s3", "RAD_1.zarr"));
+
+  // Only stores, and only below the directory
+  CHECK_EQUAL(std::string(""), getS3StoreLocation(directory, "file.nc"));
+  CHECK_EQUAL(std::string(""), getS3StoreLocation(directory, "2024"));
+  CHECK_EQUAL(std::string(""), getS3StoreLocation(directory, ""));
+  CHECK_EQUAL(std::string(""), getS3StoreLocation(directory, "../other/RAD_1.zarr"));
+  CHECK_EQUAL(std::string(""), getS3StoreLocation(directory, "2024/../../RAD_1.zarr"));
+  CHECK_EQUAL(std::string(""), getS3StoreLocation(directory, "2024//RAD_1.zarr"));
+  CHECK_EQUAL(std::string(""), getS3StoreLocation(directory, ".hidden/RAD_1.zarr"));
+  CHECK_EQUAL(std::string(""), getS3StoreLocation(directory, "RAD_1.zarr#mode=zarr,file"));
+  CHECK_EQUAL(std::string(""), getS3StoreLocation(directory, "RAD_1.zarr?x=y.zarr"));
+  // The directory has to be a S3 directory
+  CHECK_EQUAL(std::string(""), getS3StoreLocation("/data/radar/", "RAD_1.zarr"));
+  CHECK_EQUAL(std::string(""), getS3StoreLocation("https://host/radar/RAD_0.zarr#mode=zarr,s3", "RAD_1.zarr"));
+}
+
+TEST(fileLocations, S3Lister) {
+  // A file on S3, like a configuration file that a dataset includes
+  std::string directory, name;
+  CHECK(parseS3FileLocation("https://host:7443/radar/config/includes/styles.xml#mode=s3", directory, name));
+  CHECK_EQUAL(std::string("https://host:7443/radar/config/includes/#mode=s3"), directory);
+  CHECK_EQUAL(std::string("styles.xml"), name);
+  CHECK(parseS3FileLocation("http://host/radar/dataset.xml#mode=zarr,s3&aws.region=eu-west-1", directory, name));
+  CHECK_EQUAL(std::string("http://host/radar/#mode=zarr,s3&aws.region=eu-west-1"), directory);
+  CHECK_EQUAL(std::string("dataset.xml"), name);
+
+  // Not a directory, a file on disk, a URL that is not S3, or a file that is not in a bucket
+  CHECK(!parseS3FileLocation("https://host/radar/config/#mode=s3", directory, name));
+  CHECK(!parseS3FileLocation("/data/adaguc-datasets/includes/styles.xml", directory, name));
+  CHECK(!parseS3FileLocation("https://host/radar/config/styles.xml", directory, name));
+  CHECK(!parseS3FileLocation("https://host/styles.xml#mode=s3", directory, name));
+  CHECK(!parseS3FileLocation("", directory, name));
+
+  // Only a name directly in the directory is read, nothing is requested for other names
+  std::string body;
+  CHECK(readS3File("https://host.invalid/radar/config/#mode=s3", "../secret.xml", body) == 0);
+  CHECK(readS3File("https://host.invalid/radar/config/#mode=s3", "sub/dataset.xml", body) == 0);
+  CHECK(readS3File("https://host.invalid/radar/config/#mode=s3", ".hidden.xml", body) == 0);
+  CHECK(readS3File("https://host.invalid/radar/config/#mode=s3", "a b.xml", body) == 0);
+  CHECK(readS3File("https://host.invalid/radar/config/#mode=s3", "", body) == 0);
+  CHECK(readS3File("/data/adaguc-datasets/", "dataset.xml", body) == 0);
+}
+
+TEST(bucketOfABucketListIsNamedAfterItsFile, AutoWMS) {
+  // The name of a bucket comes from a request: it stays in the directory of the S3BucketList
+  for (const char *name: {"mybucket", "my-bucket_2.v1", "a:b"}) {
+    CHECK(isS3BucketListName(name));
+  }
+  for (const char *name: {"", ".hidden", "..", "a/b", "../mybucket", "my bucket", "mybucket\n", "a\\b", "a%2Fb"}) {
+    CHECK(!isS3BucketListName(name));
+  }
+}
+
+TEST(namedDirectoriesInFolders, AutoWMS) {
+  CHECK_EQUAL(std::string("mybucket/adaguc::data"), cleanRelativePath("/mybucket//adaguc::data/"));
+  CHECK_EQUAL(std::string(""), cleanRelativePath("//"));
+
+  // Two buckets with their datasets and data, and a directory at the top level
+  const std::vector<AutoWMSRoot> roots = {{.name = "first/adaguc::datasets"}, {.name = "first/adaguc::data"}, {.name = "second/adaguc::data"}, {.name = "adaguc::data"}, {.name = "first"}};
+  const auto names = [](const std::vector<std::string> &folders) { return CT::join(folders, ","); };
+  CHECK_EQUAL(std::string("first,second,adaguc::data"), names(getAutoWMSFolders(roots, "")));
+  CHECK_EQUAL(std::string("adaguc::datasets,adaguc::data"), names(getAutoWMSFolders(roots, "first")));
+  CHECK_EQUAL(std::string("adaguc::data"), names(getAutoWMSFolders(roots, "second")));
+  CHECK_EQUAL(std::string(""), names(getAutoWMSFolders(roots, "first/adaguc::data")));
+  CHECK_EQUAL(std::string(""), names(getAutoWMSFolders(roots, "fir")));
+  CHECK_EQUAL(std::string(""), names(getAutoWMSFolders(roots, "third")));
+
+  // The named directory with the longest name that the path is in
+  CHECK_EQUAL(std::string("first/adaguc::data"), findAutoWMSRoot(roots, "first/adaguc::data/2024/05")->name);
+  CHECK_EQUAL(std::string("first/adaguc::data"), findAutoWMSRoot(roots, "first/adaguc::data")->name);
+  CHECK_EQUAL(std::string("first"), findAutoWMSRoot(roots, "first/adaguc::data2")->name);
+  CHECK_EQUAL(std::string("first"), findAutoWMSRoot(roots, "first")->name);
+  CHECK_EQUAL(std::string("adaguc::data"), findAutoWMSRoot(roots, "adaguc::data/sub")->name);
+  CHECK(findAutoWMSRoot(roots, "second") == nullptr);
+  CHECK(findAutoWMSRoot(roots, "second/adaguc::dat") == nullptr);
+  CHECK(findAutoWMSRoot(roots, "") == nullptr);
+}
+
+TEST(datasetsInFolders, AutoWMS) {
+  // The datasets of a Dataset in a folder are named with the folder in front
+  CServerConfig::XMLE_Configuration cfg;
+  cfg.Dataset.resize(4);
+  cfg.Dataset[0].attr.name = "first/adaguc::datasets";
+  cfg.Dataset[1].attr.name = "/group/second//adaguc::datasets/";
+  cfg.Dataset[2].attr.name = "plain";
+  CHECK_EQUAL(std::string("first"), getDatasetFolder(cfg.Dataset[0]));
+  CHECK_EQUAL(std::string("group/second"), getDatasetFolder(cfg.Dataset[1]));
+  CHECK_EQUAL(std::string(""), getDatasetFolder(cfg.Dataset[2]));
+  CHECK_EQUAL(std::string(""), getDatasetFolder(cfg.Dataset[3]));
+
+  std::string folder, name;
+  CHECK(splitDatasetFolder(&cfg, "first/radar", folder, name));
+  CHECK_EQUAL(std::string("first"), folder);
+  CHECK_EQUAL(std::string("radar"), name);
+  CHECK(splitDatasetFolder(&cfg, "group/second/radar.xml", folder, name));
+  CHECK_EQUAL(std::string("group/second"), folder);
+  CHECK_EQUAL(std::string("radar.xml"), name);
+
+  // Not in a folder of the configuration: the name is kept, like urn:xkdc:ds:nl.knmi::/radar of an INSPIRE dataset
+  for (const std::string datasetName: {"radar", "plain/radar", "third/radar", "first/adaguc::datasets/radar", "/data/adaguc-datasets/radar.xml", "first/", ""}) {
+    CHECK(!splitDatasetFolder(&cfg, datasetName, folder, name));
+    CHECK_EQUAL(std::string(""), folder);
+    CHECK_EQUAL(datasetName, name);
+  }
+}
+
+TEST(s3Buckets, AutoWMS) {
+  // A bucket is a Dataset with its datasets and a Dir with its Zarr stores, both in a folder with its name
+  CServerConfig::XMLE_S3Bucket bucket;
+  CServerConfig::XMLE_Dataset dataset;
+  CServerConfig::XMLE_Dir dir;
+  bool hasDataset = false, hasDir = false;
+  bucket.attr.name = "mybucket";
+  bucket.attr.location = "https://s3.example.com/mybucket";
+  CHECK(makeS3BucketDatasetAndDir(bucket, dataset, hasDataset, dir, hasDir));
+  CHECK(hasDataset && hasDir);
+  CHECK_EQUAL(std::string("mybucket/adaguc::datasets"), dataset.attr.name);
+  CHECK_EQUAL(std::string("https://s3.example.com/mybucket/config/#mode=s3"), dataset.attr.location);
+  CHECK_EQUAL(std::string("true"), dataset.attr.enabled);
+  CHECK_EQUAL(std::string("mybucket/adaguc::data"), dir.attr.name);
+  CHECK_EQUAL(std::string("https://s3.example.com/mybucket/data/#mode=zarr,s3"), dir.attr.basedir);
+  CHECK_EQUAL(std::string("mybucket"), getDatasetFolder(dataset));
+
+  // Other paths, a path in the bucket as location, and a region
+  bucket.attr.location = " http://localhost:7080/bucket/project//#mode=zarr,s3&aws.region=eu-west-1 ";
+  bucket.attr.configpath = "/settings/datasets/";
+  bucket.attr.hasConfigPath = true;
+  bucket.attr.datapath = "zarr";
+  bucket.attr.hasDataPath = true;
+  bucket.attr.hidden = "true";
+  CHECK(makeS3BucketDatasetAndDir(bucket, dataset, hasDataset, dir, hasDir));
+  CHECK_EQUAL(std::string("http://localhost:7080/bucket/project/settings/datasets/#mode=s3&aws.region=eu-west-1"), dataset.attr.location);
+  CHECK_EQUAL(std::string("http://localhost:7080/bucket/project/zarr/#mode=zarr,s3&aws.region=eu-west-1"), dir.attr.basedir);
+  CHECK_EQUAL(std::string("true"), dataset.attr.hidden);
+  CHECK_EQUAL(std::string("true"), dir.attr.hidden);
+  bucket.attr.region = "eu-central-1";
+  CHECK(makeS3BucketDatasetAndDir(bucket, dataset, hasDataset, dir, hasDir));
+  CHECK_EQUAL(std::string("http://localhost:7080/bucket/project/zarr/#mode=zarr,s3&aws.region=eu-central-1"), dir.attr.basedir);
+
+  // An empty path leaves the datasets or the data out
+  bucket.attr.configpath = "";
+  CHECK(makeS3BucketDatasetAndDir(bucket, dataset, hasDataset, dir, hasDir));
+  CHECK(!hasDataset && hasDir);
+  bucket.attr.configpath = "config";
+  bucket.attr.datapath = "/";
+  CHECK(makeS3BucketDatasetAndDir(bucket, dataset, hasDataset, dir, hasDir));
+  CHECK(hasDataset && !hasDir);
+
+  // It needs a name, and the URL of a bucket
+  for (const std::string location: {"", "/data/adaguc-data", "https://s3.example.com", "https://s3.example.com/", "s3://mybucket", "file:///data/bucket"}) {
+    bucket.attr.location = location;
+    CHECK(!makeS3BucketDatasetAndDir(bucket, dataset, hasDataset, dir, hasDir));
+  }
+  bucket.attr.location = "https://s3.example.com/mybucket";
+  bucket.attr.name = "/";
+  CHECK(!makeS3BucketDatasetAndDir(bucket, dataset, hasDataset, dir, hasDir));
+}
+
+TEST(pathInADirectory, AutoWMS) {
+  CHECK(isRealPathInDirectory("/data/adaguc-data", "/data/adaguc-data") && isRealPathInDirectory("/data/adaguc-data/a/b", "/data/adaguc-data"));
+  CHECK(isRealPathInDirectory("/data/x", "/") && isRealPathInDirectory("/data/adaguc-data/a", "/data/adaguc-data/"));
+  CHECK(!isRealPathInDirectory("/data/adaguc-data-other/a", "/data/adaguc-data") && !isRealPathInDirectory("/data", "/data/adaguc-data") && !isRealPathInDirectory("/data/a", ""));
+}
+
+TEST(listedFilesAndTheirLinks, AutoWMS) {
+  CHECK(isAutoWMSFileName("file.nc") && isAutoWMSFileName("FILE.NC4") && isAutoWMSFileName("a.h5") && isAutoWMSFileName("a.hdf5"));
+  CHECK(isAutoWMSFileName("a.png") && isAutoWMSFileName("a.json") && isAutoWMSFileName("a.geojson") && isAutoWMSFileName("a.csv"));
+  CHECK(!isAutoWMSFileName("notes.txt") && !isAutoWMSFileName("nc") && !isAutoWMSFileName("file.nc.tmp") && !isAutoWMSFileName(""));
+
+  // Like quote_plus of Python, which made the links before
+  CHECK_EQUAL(std::string("sub%2FRAD_2024-05.v1~a.zarr"), encodeAutoWMSValue("sub/RAD_2024-05.v1~a.zarr"));
+  CHECK_EQUAL(std::string("with+space%26a%3Db%3F%23%2B%25.nc"), encodeAutoWMSValue("with space&a=b?#+%.nc"));
+  CHECK_EQUAL(std::string("%C3%A9"), encodeAutoWMSValue("\xc3\xa9"));
+}
+
+TEST(listingAsJSON, AutoWMS) {
+  const std::vector<AutoWMSEntry> entries = {
+      {.path = "/data/b.nc", .name = "b.nc", .adaguc = "https://host/adagucserver?source=b.nc&", .leaf = true},
+      {.path = "/data/zdir", .name = "zdir"},
+      {.path = "/data/A.nc", .name = "A.nc", .adaguc = "https://host/adagucserver?source=A.nc&", .leaf = true},
+      {.path = "/data/Bdir", .name = "Bdir"},
+      {.path = "/data/adir", .name = "adir"},
+  };
+  // Directories first, then by name without regard to case. Only a leaf has a link.
+  CHECK_EQUAL(std::string(R"({"result":[{"path":"/data/adir","name":"adir","leaf":false},{"path":"/data/Bdir","name":"Bdir","leaf":false},)"
+                          R"({"path":"/data/zdir","name":"zdir","leaf":false},)"
+                          R"({"path":"/data/A.nc","adaguc":"https://host/adagucserver?source=A.nc&","name":"A.nc","leaf":true},)"
+                          R"({"path":"/data/b.nc","adaguc":"https://host/adagucserver?source=b.nc&","name":"b.nc","leaf":true}]})"),
+              autoWMSEntriesToJSON(entries));
+  // The top level directories are not sorted
+  CHECK_EQUAL(std::string(R"({"result":[{"path":"/data/zdir","name":"zdir","leaf":false},{"path":"/data/adir","name":"adir","leaf":false}]})"),
+              autoWMSEntriesToJSON({entries[1], entries[4]}, false));
+  CHECK_EQUAL(std::string(R"({"result":[]})"), autoWMSEntriesToJSON({}));
+  // A file name on disk that is not UTF-8 does not break the listing
+  CHECK(autoWMSEntriesToJSON({{.path = "/data/\xff.nc", .name = "\xff.nc", .adaguc = "", .leaf = true}}).find("\"leaf\":true") != std::string::npos);
 }
 
 // Reading a packed variable more than once (other hyperslab, after freeData) must not unpack the _FillValue attribute more than once.

@@ -605,7 +605,7 @@ struct CServerConfig : CXMLObjectInterface {
 
   struct XMLE_Dir : CXMLObjectInterface {
     struct Cattr {
-      std::string basedir, prefix;
+      std::string basedir, prefix, name, hidden;
     } attr;
     bool addAttribute(const attribute &attrCfg) {
       if ("prefix" == attrCfg.name) {
@@ -613,6 +613,12 @@ struct CServerConfig : CXMLObjectInterface {
         return true;
       } else if ("basedir" == attrCfg.name) {
         attr.basedir = attrCfg.value;
+        return true;
+      } else if ("name" == attrCfg.name) {
+        attr.name = attrCfg.value;
+        return true;
+      } else if ("hidden" == attrCfg.name) {
+        attr.hidden = attrCfg.value;
         return true;
       }
       return false;
@@ -662,13 +668,65 @@ struct CServerConfig : CXMLObjectInterface {
 
   struct XMLE_Dataset : CXMLObjectInterface {
     struct Cattr {
-      std::string enabled, location;
+      std::string enabled, location, hidden, name;
     } attr;
     bool addAttribute(const attribute &attrCfg) {
       if ("enabled" == attrCfg.name) {
         attr.enabled = attrCfg.value;
         return true;
       } else if ("location" == attrCfg.name) {
+        attr.location = attrCfg.value;
+        return true;
+      } else if ("hidden" == attrCfg.name) {
+        attr.hidden = attrCfg.value;
+        return true;
+      } else if ("name" == attrCfg.name) {
+        attr.name = attrCfg.value;
+        return true;
+      }
+      return false;
+    }
+  };
+
+  /* A bucket on S3 with dataset configurations and Zarr stores, see CServerParams::addS3Buckets */
+  struct XMLE_S3Bucket : CXMLObjectInterface {
+    struct Cattr {
+      std::string name, location, configpath, datapath, region, hidden;
+      bool hasConfigPath = false, hasDataPath = false;
+    } attr;
+    bool addAttribute(const attribute &attrCfg) {
+      if ("name" == attrCfg.name) {
+        attr.name = attrCfg.value;
+        return true;
+      } else if ("location" == attrCfg.name) {
+        attr.location = attrCfg.value;
+        return true;
+      } else if ("configpath" == attrCfg.name) {
+        attr.configpath = attrCfg.value;
+        attr.hasConfigPath = true;
+        return true;
+      } else if ("datapath" == attrCfg.name) {
+        attr.datapath = attrCfg.value;
+        attr.hasDataPath = true;
+        return true;
+      } else if ("region" == attrCfg.name) {
+        attr.region = attrCfg.value;
+        return true;
+      } else if ("hidden" == attrCfg.name) {
+        attr.hidden = attrCfg.value;
+        return true;
+      }
+      return false;
+    }
+  };
+
+  /* A directory with a configuration file for each S3Bucket, named after the bucket: see CServerParams::addS3BucketOfList */
+  struct XMLE_S3BucketList : CXMLObjectInterface {
+    struct Cattr {
+      std::string location;
+    } attr;
+    bool addAttribute(const attribute &attrCfg) {
+      if ("location" == attrCfg.name) {
         attr.location = attrCfg.value;
         return true;
       }
@@ -1790,6 +1848,8 @@ struct CServerConfig : CXMLObjectInterface {
     std::vector<XMLE_Style> Style;
     std::vector<XMLE_AutoResource> AutoResource;
     std::vector<XMLE_Dataset> Dataset;
+    std::vector<XMLE_S3Bucket> S3Bucket;
+    std::vector<XMLE_S3BucketList> S3BucketList;
     std::vector<XMLE_Include> Include;
     std::vector<XMLE_Logging> Logging;
     std::vector<XMLE_Symbol> Symbol;
@@ -1823,6 +1883,10 @@ struct CServerConfig : CXMLObjectInterface {
         return addXmlObj(AutoResource);
       } else if ("Dataset" == elName) {
         return addXmlObj(Dataset);
+      } else if ("S3Bucket" == elName) {
+        return addXmlObj(S3Bucket);
+      } else if ("S3BucketList" == elName) {
+        return addXmlObj(S3BucketList);
       } else if ("Include" == elName) {
         return addXmlObj(Include);
       } else if ("Logging" == elName) {

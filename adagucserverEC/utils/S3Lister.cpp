@@ -170,6 +170,15 @@ S3ListPage parseS3ListPage(const std::string &xml) {
     }
   }
   position = 0;
+  std::string contents;
+  while (nextElementText(xml, "Contents", position, contents)) {
+    size_t keyPosition = 0;
+    std::string key;
+    if (nextElementText(contents, "Key", keyPosition, key)) {
+      page.keys.push_back(decodeXMLEntities(key));
+    }
+  }
+  position = 0;
   std::string truncated, token;
   if (nextElementText(xml, "IsTruncated", position, truncated) && truncated == "true") {
     position = 0;
@@ -215,7 +224,9 @@ static std::string requestS3ListPage(CURL *curl, const S3Directory &directory, c
     throw(__LINE__);
   }
   if (httpStatus != 200) {
-    CDBError("Unable to list S3 bucket [%s] at [%s]: HTTP status %ld: %s", directory.bucket.c_str(), directory.endpoint.c_str(), httpStatus, body.substr(0, 300).c_str());
+    // The answer of S3 is only logged: it can hold the access key id, and an error goes to the client
+    CDBWarning("Answer of S3 for bucket [%s] at [%s]: %s", directory.bucket.c_str(), directory.endpoint.c_str(), body.substr(0, 300).c_str());
+    CDBError("Unable to list S3 bucket [%s] at [%s]: HTTP status %ld", directory.bucket.c_str(), directory.endpoint.c_str(), httpStatus);
     throw(__LINE__);
   }
   return body;
@@ -380,4 +391,116 @@ std::vector<std::string> listS3Stores(const std::string &location, const std::st
   CDBDebug("Listed S3 directory [%s]: %lu stores match filter [%s], in %lu requests", location.c_str(), stores.size(), filter.c_str(), numberOfRequests);
   listedDirectories[cacheKey] = stores;
   return stores;
+}
+
+std::string getS3StoreLocation(const std::string &directoryLocation, const std::string &storePath) {
+  S3Directory directory;
+  if (!parseS3Directory(directoryLocation, directory)) {
+    return "";
+  }
+  std::string path = storePath;
+  while (CT::startsWith(path, "/")) path.erase(0, 1);
+  while (CT::endsWith(path, "/")) path.pop_back();
+  if (!CT::endsWith(path, S3_STORE_EXTENSION) || path.find_first_of("#?") != std::string::npos) {
+    return "";
+  }
+  // No empty parts, and none starting with a dot: hidden names are not listed, and .. would leave the directory
+  for (const auto &part: CT::split(path, "/")) {
+    if (part.empty() || part[0] == '.') return "";
+  }
+  return directory.endpoint + "/" + directory.bucket + "/" + directory.prefix + path + directory.fragment;
+}
+
+S3DirectoryListing listS3Directory(const std::string &location, const std::string &subDirectory) {
+  S3Directory directory;
+  if (!parseS3Directory(location, directory)) {
+    CDBError("[%s] is not a S3 directory, expected http(s)://<host>/<bucket>/[<prefix>/]#mode=zarr,s3", location.c_str());
+    throw(__LINE__);
+  }
+  std::string prefix = directory.prefix;
+  if (!subDirectory.empty()) {
+    prefix += subDirectory;
+    if (!CT::endsWith(prefix, "/")) prefix += "/";
+  }
+
+  // Released when this function returns, also when a request fails
+  S3Curl s3(directory.fragment);
+  S3DirectoryListing listing;
+  std::string continuationToken;
+  do {
+    const S3ListPage page = parseS3ListPage(requestS3ListPage(s3.curl, directory, prefix, continuationToken));
+    for (const auto &key: page.prefixes) {
+      // A key like prefix/name.zarr/ is a store, any other key ending in a slash is a subdirectory.
+      const std::string keyWithoutSlash = key.substr(0, key.size() - 1);
+      const std::string name = keyWithoutSlash.substr(keyWithoutSlash.find_last_of('/') + 1);
+      if (name.empty() || name[0] == '.') continue;
+      (CT::endsWith(name, S3_STORE_EXTENSION) ? listing.stores : listing.directories).push_back(name);
+    }
+    for (const auto &key: page.keys) {
+      const std::string name = key.substr(key.find_last_of('/') + 1);
+      if (name.empty() || name[0] == '.') continue;
+      listing.files.push_back(name);
+    }
+    continuationToken = page.nextContinuationToken;
+  } while (!continuationToken.empty());
+
+  std::sort(listing.directories.begin(), listing.directories.end());
+  std::sort(listing.stores.begin(), listing.stores.end());
+  std::sort(listing.files.begin(), listing.files.end());
+  return listing;
+}
+
+bool parseS3FileLocation(const std::string &location, std::string &directoryLocation, std::string &name) {
+  std::string url, fragment;
+  splitFragment(location, url, fragment);
+  const auto slash = url.find_last_of('/');
+  if (slash == std::string::npos || slash + 1 == url.size()) {
+    return false;
+  }
+  const std::string directory = url.substr(0, slash + 1) + fragment;
+  if (!isS3Directory(directory)) {
+    return false;
+  }
+  directoryLocation = directory;
+  name = url.substr(slash + 1);
+  return true;
+}
+
+long readS3File(const std::string &directoryLocation, const std::string &name, std::string &body) {
+  S3Directory directory;
+  if (!parseS3Directory(directoryLocation, directory)) {
+    CDBWarning("[%s] is not a S3 directory", directoryLocation.c_str());
+    return 0;
+  }
+  // A name in the directory: letters, digits and _-. only, so that it needs no encoding in the URL and cannot leave the directory
+  if (name.empty() || name[0] == '.' || name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.") != std::string::npos) {
+    CDBWarning("[%s] is not a name of a file in a S3 directory", name.c_str());
+    return 0;
+  }
+  const std::string url = directory.endpoint + "/" + directory.bucket + "/" + directory.prefix + name;
+
+  char errorBuffer[CURL_ERROR_SIZE] = "";
+  S3Curl s3(directory.fragment);
+  CURL *curl = s3.curl;
+  body.clear();
+  curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, appendToString);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+  curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errorBuffer);
+  const CURLcode result = curl_easy_perform(curl);
+  long httpStatus = 0;
+  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
+  curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, nullptr);
+  if (result != CURLE_OK) {
+    CDBWarning("Unable to read [%s]: %s", url.c_str(), errorBuffer[0] != 0 ? errorBuffer : curl_easy_strerror(result));
+    return 0;
+  }
+  if (httpStatus != 200) {
+    // What S3 answered is only logged: it can hold the access key id
+    if (httpStatus != 404) {
+      CDBWarning("Unable to read [%s]: HTTP status %ld: %s", url.c_str(), httpStatus, body.substr(0, 300).c_str());
+    }
+    body.clear();
+  }
+  return httpStatus;
 }

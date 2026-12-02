@@ -1318,7 +1318,7 @@ bool CDFZarrReader::prefetchSmallArrays() {
   static const size_t MAX_PREFETCH_BYTES = 1024 * 1024;
   std::vector<std::string> keys;
   for (auto variable: cdfObject->variables) {
-    const auto found = arrays.find(variable->name);
+    const auto found = arrays.find(variable->orgName);
     if (found == arrays.end()) continue;
     const Zarr::Array &array = *found->second;
     size_t numElements = 1;
@@ -1345,7 +1345,8 @@ bool CDFZarrReader::prefetchSmallArrays() {
 int CDFZarrReader::_readVariableData(CDF::Variable *var, CDFType type) { return _readVariableData(var, type, nullptr, nullptr, nullptr); }
 
 int CDFZarrReader::_readVariableData(CDF::Variable *var, CDFType type, size_t *start, size_t *count, ptrdiff_t *stride) {
-  const auto found = arrays.find(var->name);
+  // Converters rename a variable (pp becomes pp_backup): orgName is the name of the array in the store
+  const auto found = arrays.find(var->orgName);
   if (found == arrays.end() || store == nullptr) {
     CDBError("Variable [%s] is not an array in Zarr store [%s]", var->name.c_str(), fileName.c_str());
     return 1;

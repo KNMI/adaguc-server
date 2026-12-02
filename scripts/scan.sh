@@ -108,9 +108,8 @@ while getopts "d:c:f:vtkrlmexh" o; do
             exit ${OUT}
             ;;
         l)
-            for i in ${ADAGUC_DATASET_DIR}/*xml;do
-              echo "${i##*/}"
-            done
+            # The datasets of all Dataset elements of the configuration, on disk and in buckets
+            ${ADAGUC_PATH}/bin/adagucserver --listdatasets --config ${ADAGUC_CONFIG}
             ;;
         e)
             env | grep "ADAGUC"
@@ -196,7 +195,8 @@ fi
 if [[ -n "${ADAGUC_DATASET}" ]] && [ "${ADAGUC_DATASET}" == "*" ]; then
   echo "[SCAN] Scanning all datasets"
   STATUSCODE=0
-  for configfile in ${ADAGUC_DATASET_DIR}/*xml ;do
+  # The datasets of all Dataset elements of the configuration, on disk and in buckets
+  for configfile in $(${ADAGUC_PATH}/bin/adagucserver --listdatasets --config ${ADAGUC_CONFIG}) ;do
     printf "\n[SCAN] Scanning full dataset [${configfile}]:\n"
     command="${ADAGUC_PATH}/bin/adagucserver ${ADAGUC_COMMAND} ${NOCLEAN} ${VERBOSE} ${RESCAN} ${RECREATETABLES} --config ${ADAGUC_CONFIG},${configfile}"
     runscancommand ${command}

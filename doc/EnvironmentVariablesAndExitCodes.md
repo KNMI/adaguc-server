@@ -38,7 +38,7 @@ For WMS and WCS requests:
 | 500 Internal Server Error | Exit code 34: the request took longer than `ADAGUC_MAX_PROC_TIMEOUT` seconds and was stopped. | Request less data, or raise `ADAGUC_MAX_PROC_TIMEOUT`. |
 | 500 Internal Server Error | Any other non-zero exit code: adaguc-server ran into an error. | See the log. |
 
-OpenDAP requests return 500 for every non-zero exit code. The OGC API and EDR endpoints check their own query parameters, and return 400 or 404 with a description of the problem.
+`/autowms` returns 400 for exit code 33 and 404 for exit code 32, see [AutoResource](configuration/AutoResource.md#listing-what-can-be-served-autowms). OpenDAP requests return 500 for every non-zero exit code. The OGC API and EDR endpoints check their own query parameters, and return 400 or 404 with a description of the problem.
 
 # Environment variables
 
@@ -49,7 +49,7 @@ OpenDAP requests return 500 for every non-zero exit code. The OGC API and EDR en
 | `ADAGUC_CONFIG`           | Path to the main server configuration XML file. | `${ADAGUC_PATH}/python/lib/adaguc/adaguc-server-config-python-postgres.xml` |
 | `ADAGUC_DATA_DIR`         | Directory containing data files, such as NetCDF files used for realtime updates. | `/data/adaguc-data` |
 | `ADAGUC_DATARESTRICTION`  | Controls access restrictions for certain services. Possible values: `ALLOW_WCS`, `ALLOW_GFI`, `ALLOW_METADATA`, `SHOW_QUERYINFO`.<br>Values can be combined with `\|`. `FALSE` means no restrictions. | `FALSE` (`ALLOW_WCS\|ALLOW_GFI\|ALLOW_METADATA`) |
-| `ADAGUC_DATASET_DIR`      | Directory containing dataset configuration XML files. | `/data/adaguc-datasets` |
+| `ADAGUC_DATASET_DIR`      | Directory containing dataset configuration XML files. Its folder `buckets` has a configuration file for each bucket on S3 that the server serves datasets and Zarr stores from, see [S3Bucket](configuration/S3Bucket.md#a-directory-with-buckets). | `/data/adaguc-datasets` |
 | `ADAGUC_DB`               | PostgreSQL connection string used by adaguc. | `host=adaguc-db port=5432 user=adaguc password=adaguc dbname=adaguc` |
 | `ADAGUC_EDR_CONVERSION_PROCESSES` | Number of processes that convert EDR cube results to CoverageJSON, per server. Converting a large cube takes seconds; in separate processes the server goes on answering other requests in the meantime. Each process starts at the first cube request and uses memory for the Python libraries and the cube it converts. A whole number of at least 1; another value gives the default, with a warning in the log. | `2` |
 | `ADAGUC_ENABLELOGBUFFER`  | Controls logging behaviour:<br>`FALSE`: unbuffered logging with live output (may slow service).<br>`TRUE`: buffered logging.<br>`DISABLELOGGING`: disables logging completely. | `FALSE` |

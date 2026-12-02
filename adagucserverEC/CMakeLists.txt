@@ -193,6 +193,8 @@ add_library(
     CGetFileInfo.h
     CHandleMetadata.cpp
     CHandleMetadata.h
+    CHandleAutoWMS.cpp
+    CHandleAutoWMS.h
     CImageDataWriter.cpp
     CImageDataWriter.h
     CImageWarper.cpp

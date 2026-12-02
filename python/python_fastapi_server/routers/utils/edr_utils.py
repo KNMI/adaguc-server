@@ -12,8 +12,9 @@ from __future__ import annotations
 import logging
 import math
 import re
+from contextvars import ContextVar
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from datetime import datetime, timezone
 
 from dateutil.relativedelta import relativedelta
@@ -44,6 +45,7 @@ from .edr_exception import (
 )
 
 from .ogcapi_tools import call_adaguc
+from .utils import get_base_url
 from .json_utils import pydantic_json_loads
 from .native_grid import EPSG_4326_CRS_DETAILS, EXTENT_CRS_WKT, NATIVE_CRS, get_collection_native_crs_details
 
@@ -556,6 +558,45 @@ def get_params_for_dataset(metadata: dict, dataset_name: str, primary_extent: Ex
     return parameter_names
 
 
+# The folder of the datasets that this EDR request is for: the name of a S3Bucket (or of the folder of a Dataset), given in
+# the URL before /edr/, like /mybucket/edr/collections. Empty for /edr/: the datasets that are not in a folder.
+EDR_DATASET_FOLDER: ContextVar[str] = ContextVar("edr_dataset_folder", default="")
+DATASET_FOLDER_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]+$")
+
+
+async def set_edr_dataset_folder(request: Request):
+    """
+    Dependency of the EDR app: remembers the folder in the URL for the rest of the request. It is async to run in the task
+    of the request: a context variable that is set in a thread of the thread pool is not seen by the endpoint.
+    """
+    folder = request.path_params.get("dataset_folder", "")
+    if folder and (not DATASET_FOLDER_PATTERN.match(folder) or ".." in folder):
+        raise EdrException(404, "Unknown bucket")
+    EDR_DATASET_FOLDER.set(folder)
+
+
+def get_edr_base_url(request: Request) -> str:
+    """The URL that edr/ is added to for links: the base URL, with the folder of the datasets when there is one"""
+    folder = EDR_DATASET_FOLDER.get()
+    return get_base_url(request) + (f"{folder}/" if folder else "")
+
+
+def get_dataset_name_for_adaguc(dataset_name: str) -> str:
+    """The name of a dataset for adaguc-server: in a folder that is <folder>/<name>"""
+    folder = EDR_DATASET_FOLDER.get()
+    return f"{folder}/{dataset_name}" if folder else dataset_name
+
+
+def select_datasets_in_folder(metadata: dict) -> dict:
+    """
+    The datasets of the metadata that are in the folder of this request, named without the folder. The collections of
+    /mybucket/edr/ are the datasets mybucket/<name>, those of /edr/ the datasets without folder.
+    """
+    folder = EDR_DATASET_FOLDER.get()
+    prefix = f"{folder}/" if folder else ""
+    return {name[len(prefix) :]: dataset for name, dataset in metadata.items() if name.startswith(prefix) and "/" not in name[len(prefix) :]}
+
+
 def handle_metadata(metadata: dict) -> dict:
     collections = {}
     for dataset in metadata:
@@ -591,8 +632,8 @@ async def get_metadata(collection_name: str = "", instance: str = "", response: 
 
     urlrequest = "service=wms&version=1.3.0&request=getmetadata&format=application/json"
     if collection_name:
-        dataset_name = collection_name.rsplit(".", 1)[0]
-        urlrequest = f"{urlrequest}&dataset={dataset_name}"
+        dataset_name = get_dataset_name_for_adaguc(collection_name.rsplit(".", 1)[0])
+        urlrequest = f"{urlrequest}&dataset={quote(dataset_name, safe='')}"
     if instance:
         reference_time = instance_to_iso(instance)
         urlrequest = f"{urlrequest}&dim_reference_time={reference_time}"
@@ -626,7 +667,7 @@ async def get_metadata(collection_name: str = "", instance: str = "", response: 
 
         raise exc_failed_call(f"Failed to query metadata: {error_msg}")
 
-    collection_metadata = handle_metadata(parsed_json)
+    collection_metadata = handle_metadata(select_datasets_in_folder(parsed_json))
     if collection_metadata is None:
         raise exc_unknown_collection(collection_name)
 
@@ -855,7 +896,7 @@ def get_dataset_from_collection(metadata: dict, collection_name: str) -> str:
         raise exc_unknown_collection(collection_name)
 
     dataset_name = collection_name.rsplit(".", 1)[0]
-    return dataset_name
+    return get_dataset_name_for_adaguc(dataset_name)
 
 
 def get_instance(metadata: dict, collection_name: str, instance: str | None = None) -> str:

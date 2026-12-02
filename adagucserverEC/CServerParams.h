@@ -31,6 +31,7 @@
 #include "COGCDims.h"
 #include "./Types/GeoParameters.h"
 #include <tuple>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -105,6 +106,8 @@ public:
   std::string datasetLocation;
   std::string internalAutoResourceLocation; // internalAutoResourceLocation is the internal (resolved, jailed) location, can differ from the given location by the KVP key source=<value> parameter
   std::string autoResourceVariable;         // autoResourceVariable is given by the KVP key variable=<value> parameter.
+  std::string autoWMSPath;                  // The directory to list with SERVICE=AUTOWMS, given by the KVP key path=<value>
+  bool autoWMSPathIsSet = false;            // An empty path lists the top level directories, no path is an error
   std::string mapTitle;
   std::string mapSubTitle;
   std::string showLegendInImage = "false";
@@ -150,6 +153,63 @@ public:
    * @return true means valid location
    */
   bool checkResolvePath(const std::string &path, std::string &outputtedResolvedPath);
+
+  /**
+   * Adds the buckets of the main configuration, its <S3Bucket> elements.
+   *
+   * A bucket <S3Bucket name="mybucket" location="https://host/bucket" configpath="config" datapath="data"/> becomes
+   *   <Dataset name="mybucket/adaguc::datasets" enabled="true" location="https://host/bucket/config/#mode=s3"/>
+   *   <Dir name="mybucket/adaguc::data" basedir="https://host/bucket/data/#mode=zarr,s3"/>   in <AutoResource>, when there is one
+   * so its datasets are dataset=mybucket/<name> and its stores source=mybucket/adaguc::data/<path>, and AutoWMS lists
+   * mybucket as a top level directory with adaguc::datasets and adaguc::data.
+   *
+   * The buckets of the directories of the <S3BucketList> elements are not added here: reading these for every request
+   * costs time for each bucket. A bucket of a list is named after its file, so the one that a request asks for is found
+   * without reading the others, see addS3BucketOfList. What needs them all asks for them with addAllS3BucketsOfLists.
+   *
+   * Called once, after the main configuration is parsed.
+   */
+  void addS3Buckets();
+
+  /**
+   * Adds the bucket <name> of the <S3BucketList> directories, from the file <name>.xml in the first of them that has it.
+   * Nothing happens when there is no such file, when the name cannot be that of a bucket (see isS3BucketListName) or when
+   * the bucket was added before. Only the first <S3Bucket> of the file is read, and its name is not used.
+   * @param name The name of the bucket, like the first part of dataset=mybucket/radar
+   */
+  void addS3BucketOfList(const std::string &name);
+
+  /**
+   * Adds the bucket of a dataset in a folder, when that folder is a bucket of a <S3BucketList>: mybucket for
+   * mybucket/radar or mybucket/radar.xml. Nothing happens for a dataset without folder.
+   */
+  void addS3BucketOfDataset(const std::string &datasetName);
+
+  /**
+   * Adds all buckets of the <S3BucketList> directories that were not added yet, in the order of their file names. For
+   * what is not about one bucket: the top level listing of AutoWMS, all datasets for scanning, and a dataset without
+   * folder that is not in a <Dataset> of the configuration.
+   */
+  void addAllS3BucketsOfLists();
+
+private:
+  // The names that were looked for in the <S3BucketList> directories, and whether all their buckets were added
+  std::set<std::string> s3BucketListNamesRead;
+  bool allS3BucketListsRead = false;
+  // Adds a bucket. takenFolders are the folders of the <Dataset> elements, to add many buckets without going over these for each.
+  void addS3Bucket(const CServerConfig::XMLE_S3Bucket &bucket, std::set<std::string> *takenFolders = nullptr);
+  // Adds the bucket in a file of a <S3BucketList>. Returns false when the file is not there.
+  bool addS3BucketFile(const std::string &file, const std::string &name, std::set<std::string> *takenFolders = nullptr);
+
+public:
+
+  /**
+   * Parses the text of a configuration file and adds it to the configuration.
+   * @param configFileData The XML, in which the environment variables are substituted first
+   * @param name The name of the file, for messages
+   * @return 0 on success
+   */
+  int parseConfigData(std::string configFileData, const std::string &name);
 
   /**
    * Get configured online resource
@@ -231,6 +291,46 @@ public:
    */
   int getServerStyleIndexByName(const std::string &styleName);
 };
+
+/**
+ * True when the real path (see realpath) is the base directory, which is a real path too, or lies below it.
+ * /data/adaguc-data-other is not in /data/adaguc-data.
+ */
+bool isRealPathInDirectory(const std::string &realPath, const std::string &baseDirectory);
+
+/**
+ * True when a file <name>.xml in the directory of a <S3BucketList> is a bucket: a name of letters, digits and _ - : .
+ * that does not start with a dot. That is what the name of a dataset allows, and a name from a request stays in the directory.
+ */
+bool isS3BucketListName(const std::string &name);
+
+/**
+ * The <Dataset> and the <Dir> that a <S3Bucket> stands for, see CServerParams::addS3Buckets.
+ * @param bucket The bucket. Its name has to be set: for a bucket in a file of a <S3BucketList> that is the name of the file.
+ * @param hasDataset Is set to whether there is a Dataset: not for configpath=""
+ * @param hasDir Is set to whether there is a Dir: not for datapath=""
+ * @returns False when the bucket has no name or its location is not a http(s) URL of a bucket
+ */
+bool makeS3BucketDatasetAndDir(const CServerConfig::XMLE_S3Bucket &bucket, CServerConfig::XMLE_Dataset &dataset, bool &hasDataset, CServerConfig::XMLE_Dir &dir, bool &hasDir);
+
+/** A relative path without slashes at its start and end, and without empty parts: /a//b/ becomes a/b */
+std::string cleanRelativePath(const std::string &path);
+
+/**
+ * The folder that the datasets of a <Dataset> are in: its name without the last part, mybucket for the name
+ * mybucket/adaguc::datasets. Empty for a <Dataset> without name, or with a name without slash.
+ *
+ * The datasets of a <Dataset> in a folder are named with the folder in front: dataset=mybucket/<name>. That tells datasets
+ * with the same name apart, like those of several buckets.
+ */
+std::string getDatasetFolder(const CServerConfig::XMLE_Dataset &dataset);
+
+/**
+ * Splits the name of a dataset in its folder and its name in that folder, when a <Dataset> of the configuration is in
+ * that folder: mybucket/radar is the dataset radar in the folder mybucket.
+ * @returns False when the name is not that of a dataset in a folder. The folder is then empty and the name is not changed.
+ */
+bool splitDatasetFolder(const CServerConfig::XMLE_Configuration *cfg, const std::string &datasetName, std::string &folder, std::string &nameInFolder);
 
 /**
  * Check whether a filepath or urlpath contains valid tokens or not

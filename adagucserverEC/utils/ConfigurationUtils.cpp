@@ -5,12 +5,15 @@
 #include "Definitions.h"
 #include "parseQueryString.h"
 #include <ranges>
+#include <algorithm>
 #include <vector>
 #include "CTString.h"
 #include "CStopWatch.h"
 
 std::vector<std::string> getEnabledDatasetsConfigurations(CServerParams *srvParam) {
   std::vector<std::string> datasetList;
+  // All datasets: those of every bucket of a S3BucketList too
+  srvParam->addAllS3BucketsOfLists();
   if (srvParam->cfg->Dataset.size() == 0) {
     CDBWarning("No dataset paths are configured");
   }
@@ -19,9 +22,28 @@ std::vector<std::string> getEnabledDatasetsConfigurations(CServerParams *srvPara
       if (srvParam->verbose) {
         CDBDebug("Checking dataset location %s", dataset.attr.location.c_str());
       }
-      auto files = CDirReader::listDir(dataset.attr.location.c_str(), false, "^.*\\.xml$");
+      std::vector<std::string> files;
+      if (isS3Directory(dataset.attr.location)) {
+        // In a directory on S3: only the file names are given, CAutoResource::configureDataset finds the dataset by its name
+        try {
+          for (const auto &file: listS3Directory(dataset.attr.location).files) {
+            if (CT::endsWith(file, ".xml")) files.push_back(file);
+          }
+        } catch (int e) {
+          CDBWarning("Unable to list the datasets in [%s]", dataset.attr.location.c_str());
+        }
+      } else {
+        files = CDirReader::listDir(dataset.attr.location.c_str(), false, "^.*\\.xml$");
+      }
       if (files.size() == 0) {
         CDBWarning("No datasets found in directory [%s]", dataset.attr.location.c_str());
+      }
+      // In the same order every time, also on disk
+      std::sort(files.begin(), files.end());
+      // The datasets of a Dataset in a folder are named with the folder in front, see getDatasetFolder
+      const std::string folder = getDatasetFolder(dataset);
+      if (!folder.empty()) {
+        for (auto &file: files) file = folder + "/" + CT::basename(file);
       }
       datasetList.insert(datasetList.end(), files.begin(), files.end());
     }
@@ -92,6 +114,10 @@ int parseAndCheckConfigFile(std::string configFile, CServerParams *srvParam) {
   srvParam->configFileName = configFile;
   srvParam->cfg = &srvParam->configObj.Configuration[0];
 
+  // The buckets of the main configuration become Dataset and Dir elements, before a dataset is looked for. Those of a
+  // S3BucketList are read when they are asked for.
+  srvParam->addS3Buckets();
+
   StopWatch_Measure("Start next parseConfigFile");
   // Include additional config files given as argument
   if (configFileList.size() > 1) {
@@ -109,8 +135,15 @@ int parseAndCheckConfigFile(std::string configFile, CServerParams *srvParam) {
     }
 
     // The last configration file is considered the dataset one, strip path and extension and give it to configurer
-    srvParam->datasetLocation = CT::basename(configFileList[configFileList.size() - 1]);
+    const std::string &datasetConfigFile = configFileList[configFileList.size() - 1];
+    srvParam->datasetLocation = CT::basename(datasetConfigFile);
     srvParam->datasetLocation = CT::substring(srvParam->datasetLocation, 0, CT::lastIndexOf(srvParam->datasetLocation, "."));
+    // A dataset in a folder keeps its folder: mybucket/radar.xml is the dataset mybucket/radar
+    srvParam->addS3BucketOfDataset(datasetConfigFile);
+    std::string datasetFolder, datasetFileName;
+    if (splitDatasetFolder(srvParam->cfg, datasetConfigFile, datasetFolder, datasetFileName)) {
+      srvParam->datasetLocation = datasetFolder + "/" + srvParam->datasetLocation;
+    }
     if (srvParam->verbose) {
       CDBDebug("Dataset name based on passed configfile is [%s]", srvParam->datasetLocation.c_str());
     }
