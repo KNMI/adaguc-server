@@ -952,7 +952,7 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
 
 #define RENDER(CDFTYPE, CPPTYPE)                                                                                                                                                                       \
   if (dataType == CDFTYPE)                                                                                                                                                                             \
-    genericDataWarper->render<CPPTYPE>(args, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_avg_rgb<CPPTYPE>(x, y, val, warperState, settings); });
+    genericDataWarper->renderRepeatingWorld<CPPTYPE>(args, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_avg_rgb<CPPTYPE>(x, y, val, warperState, settings); });
         ENUMERATE_OVER_CDFTYPES(RENDER)
 #undef RENDER
       }

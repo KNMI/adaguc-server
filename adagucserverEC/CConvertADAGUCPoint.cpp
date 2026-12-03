@@ -167,7 +167,9 @@ int CConvertADAGUCPoint::convertADAGUCPointHeader(CDFObject *cdfObject) {
     if (var->isDimension == false) {
       // A scalar, such as a char variable that only carries attributes, has no value per station.
       const bool isScalar = var->dimensionlinks.empty();
-      if (!isScalar && std::find(variablesNotToConvert.begin(), variablesNotToConvert.end(), varName) == variablesNotToConvert.end()) {
+      // Char variables are read as strings from a (station, string length) array: other char shapes can not be read.
+      const bool isUnreadableChar = var->nativeType == CDF_CHAR && var->dimensionlinks.size() != 2;
+      if (!isScalar && !isUnreadableChar && std::find(variablesNotToConvert.begin(), variablesNotToConvert.end(), varName) == variablesNotToConvert.end()) {
         varsToConvert.push_back(varName);
       } else {
         var->setAttributeText("ADAGUC_SKIP", "true");

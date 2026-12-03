@@ -1063,3 +1063,29 @@ class TestWCS:
         beyond, beyond_x = values("0,65,360,85")
         assert_pixels_have_their_own_longitude(beyond, beyond_x)
         assert np.array_equal(beyond.filled(-9999), np.roll(world.filled(-9999), -180, axis=1))
+
+    @pytest.mark.parametrize("crs", ["EPSG:3857", "EPSG:900913"])
+    def test_WCSGetCoverage_bbox_beyond_the_edge_of_the_mercator_world(self, crs):
+        """
+        Beyond the edge of the world in Mercator the world repeats as well. EPSG:900913 is configured with a proj4 string
+        that starts with a space, and must still be recognised as Mercator.
+        """
+        AdagucTestTools().cleanTempDir()
+        half_world = 20037508.342789244
+
+        def values(left: float, right: float):
+            status, data, _ = AdagucTestTools().runADAGUCServer(
+                f"source=testdata.nc&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=testdata&CRS={crs}"
+                f"&FORMAT=NetCDF4&BBOX={left},-10000000,{right},10000000&WIDTH=72&HEIGHT=36",
+                env=self.env,
+            )
+            assert status == 0
+            with Dataset("filename.nc", memory=data) as dataset:
+                return np.ma.masked_invalid(np.squeeze(dataset.variables["testdata"][:])).filled(-9999)
+
+        world = values(-half_world, half_world)
+        assert len(np.unique(world)) > 2
+        # One world to the east gives the same values
+        assert np.array_equal(values(half_world, 3 * half_world), world)
+        # From 0 to one world wide gives the two halves of the world swapped
+        assert np.array_equal(values(0, 2 * half_world), np.roll(world, -36, axis=1))

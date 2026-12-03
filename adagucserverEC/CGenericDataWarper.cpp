@@ -55,7 +55,8 @@ GenericDataWarper::~GenericDataWarper() {
 
 // Reproj back and forth boundingbox in GeoParameters to make valid proj coordinates which always have the same range.
 double getWorldWidth(CImageWarper &warper) {
-  std::string destinationProj4 = warper.getDestProjString();
+  // Trimmed: a configured proj4 string can start with a space (like EPSG:900913), and the projection checks expect "+proj=" first.
+  std::string destinationProj4 = CT::trim(warper.getDestProjString());
   double world = 0;
   if (isLonLatProjection(destinationProj4)) {
     world = 360;
