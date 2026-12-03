@@ -170,14 +170,18 @@ int CDFNetCDFReader::_readVariableData(CDF::Variable *var, CDFType type, size_t 
       status = nc_get_vars_text(varGroupId, var->id, charStart, charCount, charStride, tempData.data());
       if (status != NC_NOERR) {
         CDBError("[%s]: %s %d", nc_strerror(status), "nc_get_vars_text (for CDF_STRING): ", status);
+        var->freeData();
+        return 1;
       }
-      for (size_t j = 0; j < charCount[0]; j++) {
-        const char *stringToAdd = tempData.data() + j * stringSize;
-        // A string that fills the complete string length has no terminating zero
-        size_t length = strnlen(stringToAdd, stringSize);
-        ((char **)var->data)[j] = (char *)malloc(length + 1);
-        memcpy(((char **)var->data)[j], stringToAdd, length);
-        ((char **)var->data)[j][length] = '\0';
+      auto strings = static_cast<char **>(var->data);
+      for (size_t j = 0; j < charCount[0]; ++j) {
+        // strndup handles a string that fills the complete string length and has no terminating zero
+        const char *row = tempData.data() + j * stringSize;
+        strings[j] = strndup(row, stringSize);
+        if (strings[j] == nullptr) {
+          var->freeData();
+          return 1;
+        }
       }
     } else {
       if (useStartCount == true) {
