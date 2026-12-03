@@ -28,7 +28,7 @@
 #ifndef Definitions_H
 #define Definitions_H
 
-#define ADAGUCSERVER_VERSION "9.2.1" // Please also update in the Dockerfile to the same version
+#define ADAGUCSERVER_VERSION "10.1.0" // Please also update in the Dockerfile to the same version
 
 // CConfigReaderLayerType
 #define CConfigReaderLayerTypeUnknown 0
@@ -113,8 +113,6 @@
 // at file scope instead of relying on macros defined here.
 
 // #define ENABLE_CURL in Makefile
-
-// #define ADAGUC_USE_GDAL
 #endif
 
 #define SCAN_EXITCODE_FILENOMATCH 64

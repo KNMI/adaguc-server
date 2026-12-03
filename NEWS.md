@@ -1,8 +1,30 @@
 **Version X.Y.Z**
 
+- Fixed string valued dimensions stored as a fixed-length char array, for example `char risk_profile(risk_profile, string16)` as written by xarray ([#878](https://github.com/KNMI/adaguc-server/issues/878)). 
+
+**Version 10.1.0 - 2026-11-25**
+
+- Fixed packed data (`scale_factor`/`add_offset`) without a `_FillValue`: when one request read the same file more than once, for example WCS GetCoverage over several time steps or levels, or a GetMap animation, the value equal to `add_offset` was nodata from the second read on.
+- Fixed GetFeatureInfo with `INFO_FORMAT=text/html` or `text/plain` over more than one time step (for example `time=start/end`) on gridded data: only the first time step had a value, the other steps showed `nodata`. JSON output was not affected.
+- Fixed GetFeatureInfo and GetPointValue with `INFO_FORMAT=application/json`, and so EDR position queries, on packed data (`scale_factor`/`add_offset`) with a `_FillValue`: a cell with the fill value gave the unpacked fill value (for example `-999.9`) instead of `nodata`, or, with a unit conversion or Beaufort, a converted value. Text formats were not affected.
+- Fixed GetFeatureInfo and GetPointValue with `INFO_FORMAT=application/json`, and so EDR position queries, on layers with more than one variable (without `convert_uv_components`): with enough time steps, the second variable could show values of the first one.
+
+- Fixed EDR position, cube and trajectory queries refusing a `crs` given as a WKT of EPSG:4326 with a 400 `Unsupported crs`. GeoWeb sends the WKT that the collection advertises in `extent.spatial.crs` back as `crs`. Every WKT (1 or 2) that describes EPSG:4326 is now accepted, also when reformatted, like the WKT in `crs_details`. A WKT of another CRS still gives a 400. Trajectory now also accepts the other spellings of EPSG:4326 (`CRS84`, `OGC:CRS84` and the `opengis.net` URIs), like position and cube.
+- Fixed the `self` link of the EDR landing page: it pointed to `/edr`, which gives a 404, and now points to `/edr/`.
+
+**Version 10.0.0 - 2026-11-16**
+
+- Breaking: GDAL is no longer a dependency. WCS GeoTIFF (`GTiff`) output is written with libtiff and libgeotiff, AAIGrid (`AAIGrid`) output directly, in the same layout as GDAL wrote them (data types, nodata, GDAL band/dataset metadata tags, georeferencing, CRS as EPSG code or as user defined projection). Building needs `libtiff-dev` and `libgeotiff-dev` (Homebrew: `libtiff libgeotiff`) instead of `libgdal-dev`. See [WCSFormat](/doc/configuration/WCSFormat.md).
+  - `<WCSFormat driver="...">` supports `ADAGUCNetCDF`, `GTiff` and `AAIGrid`. A `WCSFormat` with any other GDAL driver now gives the error `driver "..." is not supported` on GetCoverage. The GDAL `NetCDF` driver name is written by the ADAGUC NetCDF writer (as `ADAGUCNetCDF`), so its output is CF NetCDF with the original variable names instead of GDAL's `Band1`.
+  - The `options` attribute of `WCSFormat` (GDAL creation options) is ignored, with a warning in the log. GeoTIFF output is uncompressed, as with GDAL's default options, and uses BigTIFF above 4 GB of pixel data. WCS DescribeCoverage lists only the `WCSFormat`s that GetCoverage can write.
+  - GeoTIFF: CRSs that GeoTIFF cannot describe (for example geostationary) are written as WKT in the `PCSCitationGeoKey`, as GDAL did; a rotated pole CRS is still written without CRS. CRS identifiers that PROJ does not know (like `EPSG:50001`) are now resolved with the configured `<Projection>` instead of failing.
+  - AAIGrid: for integer data without nodata value the `NODATA_value` line is left out (GDAL wrote a platform dependent value).
+  - WCS now always works, it no longer depends on compiling with `ADAGUC_USE_GDAL`.
+- Fixed an uninitialized udunits unit in `CTime`, which could make the first time conversion of a request fail (seen as `NETCDF_DIM_time` `0` in the GeoTIFF band metadata).
 - The FastAPI server now brotli compresses all content types except binary or already compressed ones, like images, NetCDF and `application/octet-stream`. Before, only a fixed list of content types was compressed, so for example CoverageJSON (`application/prs.coverage+json`), GeoJSON and `application/json; charset=utf-8` were not. Responses of these types cached in Redis by an older version are handled as not cached.
-- WMS/WCS endpoints (`/wms`, `/wcs`, `/adagucserver`, `/adaguc-server`) now also accept `POST` with `application/x-www-form-urlencoded` parameters.
-- New `STYLESHEET` parameter, disabled by default: enable it with environment variable `ADAGUC_STYLESHEET_ENABLE=TRUE`. Post a `<Style>` (and optional `<Legend>` elements) as XML. The posted style is used for the requested layer regardless of `STYLES`, for that request only.
+- New `STYLESHEET` parameter, disabled by default: enable it with environment variable `ADAGUC_STYLESHEET_ENABLE=TRUE`. Send a `<Style>` (and optional `<Legend>` elements) as XML in the query string. The style is used for the requested layer regardless of `STYLES`, for that request only. Responses to requests with a `STYLESHEET` are not cached in Redis.
+- The FastAPI server (uvicorn) now accepts request lines plus headers up to 80 KB, so query strings up to 64 KB work. Before, a request whose first 16 KB arrived without the end of its headers was refused with 400.
+- `STYLESHEET` can also be sent compressed and base64 encoded, which makes the URL 4 to 7 times shorter and passes firewalls that refuse XML: a value that does not start with `<` is decoded as base64url (or standard base64) and decompressed (raw deflate as `CompressionStream("deflate-raw")` makes it, zlib or gzip, at most 64 KB), then used like the XML. See [Send a custom style with STYLESHEET](doc/tutorials/Send_a_custom_style_with_STYLESHEET.md#10-compress-the-style).
 - `adagucserver --lint` now also checks the values in configured `Style` and `Legend` elements with the `STYLESHEET` rules .
 - Combined Cairoplotter and CDrawImage in one. Removed custom Freetype renderer.
 - EDR position queries on layers that return several variables (for example `convert_uv_components`, which returns speed, direction and the wind components) now label each coverage with its own parameter id (`<layer>.<variable>`), unit and observed property. Previously all coverages used the layer name and the unit of the first variable, so wind direction was reported in `kts`. Layers that return a single variable are unchanged.
@@ -18,9 +40,15 @@
 - Add /trajectory endpoint to EDR. Supports a 2D LINESTRING, returns a CoverageJSON section containing crossed native-grid values.
 - Fixed packed data (`scale_factor`/`add_offset`) in WCS and EDR cube output: levels after the first were not scaled, and nodata in WCS NetCDF output was not recognized.
 - Faster gzip responses (level 6 instead of 9). `Accept-Encoding` is parsed per coding: `br;q=1.0` now gets brotli, and a coding with `q=0` is not used.
+- EDR cube requests accept `crs=native` to return the grid of the data itself, like a rotated pole grid, without resampling. The CRS is given as WKT in the `crs_details` of the collection, with the extent of the native grid (`bbox`, `cellsize` and `size` in native coordinates) to choose a bbox from. The default is still EPSG:4326. Position and trajectory requests refuse `crs=native`.
 - The fork server ends each response with a marker before the exit status, so a response cut off by a fork server restart is detected instead of returned as incomplete data.
 - The fork server is only restarted after three failed health checks in a row, so a single slow check does not end the requests in progress.
 - Image comparison in the tests: `compareImage` has a `tolerance` (`exact`, the default, `geometry` or `antialiasing`) instead of `maxAllowedColorDifference`/`maxAllowedColorPercentage`, chosen by what the image contains (raster only, antialiased shapes, or text). It compares the alpha channel too, which the old comparison ignored for palette images, and the PNG/WebP encoding structure; `compareFileSizes` checks the compression. Image tests no longer compare PNG files byte for byte. A failing comparison writes a diff image. See [antialiasing-differences.md](/doc/developing/antialiasing-differences.md)
+- Reduce all EDR response times and reduce python memory usage for cube call.
+- EDR Cube query with multiple members and multiple times could select wrong values, this is now fixed. Fixes [#851](https://github.com/KNMI/adaguc-server/issues/851).
+- Check metadata layer existence once per autosync run, instead of per layer
+- Fixed missing rows at the south edge of a GetMap image when data with ascending latitudes (south to north) is drawn with bilinear interpolation or a shaded style in the CRS of the data. Depending on how the requested area lines up with the grid, up to a cell of data at the bottom of the image was left transparent. Data with descending latitudes was not affected.
+- Fixed EDR collection metadata failing for a rotated pole `proj4_params` without `+o_lon_p` or `+lon_0` (like `+proj=ob_tran +o_proj=longlat +o_lat_p=35.0 +lon_0=-8.0`). PROJ uses 0 for both when they are left out, but pyproj's CF conversion stopped with a `KeyError`. The missing parameters are now added with value 0, and a CRS that pyproj cannot write as CF falls back to its plain WKT.
 
 **Version 9.2.0 - 2026-10-28**
 

@@ -39,4 +39,6 @@ docker run -it \
 
 On first run a self-signed certificate is generated, which is overwritten when Certbot succeeds in getting a certificate from Let's Encrypt. This means that even if it fails everything will still function - but with warnings in the browser because of the self-signed certificate.
 
+The certificate and private key are reused while the `/cert` volume is retained. Each installation generates its own private key; no shared private key is included in the image. Initial DH parameter setup uses the predefined `ffdhe2048` group to avoid slow prime generation at startup. Existing DH parameters are retained.
+
 By default Certbot will try to renew your certificate every night at `3 am` (but this can be changed by editing the `crontab`).

@@ -153,26 +153,36 @@ int CDFNetCDFReader::_readVariableData(CDF::Variable *var, CDFType type, size_t 
 
   if (type == CDF_STRING) {
     if (var->isString()) {
-      /*Mimic char(numString,maxStrlen64) behaviour to CDF_STRING */
-      size_t stringSize = var->dimensionlinks[1]->getSize(); // e.g. maxStrlen64;
-      size_t numStrings = var->dimensionlinks[0]->getSize(); // The number of strings
-      int step = 1;
-      int beginAt = 0;
-      if (count != NULL) numStrings = count[0];
-      if (stride != NULL) step = stride[0];
-      if (start != NULL) beginAt = start[0];
-      char *tempData = new char[numStrings * stringSize];
-      status = nc_get_var(varGroupId, var->id, tempData);
+      // Mimic CDF_STRING behaviour for a fixed-length char array char(numStrings, stringLength).
+      // The string length dimension was removed from var->dimensionlinks, so look it up in the file.
+      int dimIds[2];
+      size_t stringSize = 0;
+      status = nc_inq_vardimid(varGroupId, var->id, dimIds);
+      if (status == NC_NOERR) status = nc_inq_dimlen(varGroupId, dimIds[1], &stringSize);
       if (status != NC_NOERR) {
-        CDBError("[%s]: %s %d", nc_strerror(status), "nc_get_var_char (for CDF_STRING): ", status);
+        CDBError("[%s]: %s %d", nc_strerror(status), "nc_inq_dimlen (for CDF_STRING): ", status);
+        return 1;
       }
-      for (size_t j = 0; j < numStrings; j = j + step) {
-        char *stringToAdd = tempData + (j + beginAt) * stringSize;
-        size_t length = strlen(stringToAdd);
-        ((char **)var->data)[j] = (char *)malloc(length + 1);
-        snprintf(((char **)var->data)[j], length + 1, "%s", stringToAdd);
+      size_t charStart[2] = {start != NULL ? start[0] : 0, 0};
+      size_t charCount[2] = {count != NULL ? count[0] : var->dimensionlinks[0]->getSize(), stringSize};
+      ptrdiff_t charStride[2] = {stride != NULL ? stride[0] : 1, 1};
+      std::vector<char> tempData(charCount[0] * stringSize);
+      status = nc_get_vars_text(varGroupId, var->id, charStart, charCount, charStride, tempData.data());
+      if (status != NC_NOERR) {
+        CDBError("[%s]: %s %d", nc_strerror(status), "nc_get_vars_text (for CDF_STRING): ", status);
+        var->freeData();
+        return 1;
       }
-      delete[] tempData;
+      auto strings = static_cast<char **>(var->data);
+      for (size_t j = 0; j < charCount[0]; ++j) {
+        // strndup handles a string that fills the complete string length and has no terminating zero
+        const char *row = tempData.data() + j * stringSize;
+        strings[j] = strndup(row, stringSize);
+        if (strings[j] == nullptr) {
+          var->freeData();
+          return 1;
+        }
+      }
     } else {
       if (useStartCount == true) {
         if (useStriding) {
@@ -592,7 +602,10 @@ int CDFNetCDFReader::readVariables(int groupId, std::string &groupName, int mode
       }
 
       if (thisType == CDF_CHAR && var->dimensionlinks.size() == 2) {
-        if (var->dimensionlinks[1]->name == "maxStrlen64") {
+        // Read a fixed-length char array char(numStrings, stringLength) as a 1D string variable. This is how a string
+        // valued coordinate variable is stored in NetCDF classic files, e.g. char risk_profile(risk_profile, string16) by xarray.
+        bool isStringCoordinateVariable = isDimension && var->dimensionlinks[0]->name == name;
+        if (var->dimensionlinks[1]->name == "maxStrlen64" || isStringCoordinateVariable) {
           var->dimensionlinks.pop_back();
           thisType = CDF_STRING;
           var->isString(true);

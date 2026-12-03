@@ -17,10 +17,10 @@ services:
       options:
         max-size: "200k"
         max-file: "10"
-  adaguc-data-explorer:
-    image: knmiadaguc/adaguc-data-explorer
-    container_name: adaguc-data-explorer
-    hostname: adaguc-data-explorer
+  adaguc-workbench:
+    image: knmiadaguc/adaguc-workbench
+    container_name: adaguc-workbench
+    hostname: adaguc-workbench
     networks:
       - adaguc-network
     environment:
@@ -133,8 +133,8 @@ services:
       - "SSL_DOMAINS=${EXTERNALADDRESS}"
       - "EXTERNAL_HOSTNAME=${EXTERNALADDRESS}"
     volumes:
-      - /etc/letsencrypt
-      - /cert
+      - nginx-letsencrypt:/etc/letsencrypt
+      - nginx-cert:/cert
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -170,6 +170,8 @@ services:
       - adaguc-network
 volumes:
   adaguc-server-compose-adagucdb-pg17:
+  nginx-letsencrypt:
+  nginx-cert:
 networks:
   adaguc-network:
 #Run
