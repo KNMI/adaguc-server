@@ -71,6 +71,10 @@
           <gml:pos>-481609733.326174 -482197216.357518</gml:pos>
           <gml:pos>482197216.357518 481609733.326174</gml:pos>
         </gml:Envelope>
+        <gml:Envelope srsName="EPSG:40001">
+          <gml:pos>-5428931.377296 -5411501.388636</gml:pos>
+          <gml:pos>5433297.193790 5415979.976875</gml:pos>
+        </gml:Envelope>
         <gml:Envelope srsName="EPSG:4258">
           <gml:pos>-175.000000 -95.000000</gml:pos>
           <gml:pos>185.000000 85.000000</gml:pos>
@@ -172,6 +176,7 @@
       <requestResponseCRSs>EPSG:3575</requestResponseCRSs>
       <requestResponseCRSs>EPSG:3857</requestResponseCRSs>
       <requestResponseCRSs>EPSG:40000</requestResponseCRSs>
+      <requestResponseCRSs>EPSG:40001</requestResponseCRSs>
       <requestResponseCRSs>EPSG:4258</requestResponseCRSs>
       <requestResponseCRSs>EPSG:4326</requestResponseCRSs>
       <requestResponseCRSs>EPSG:50001</requestResponseCRSs>
