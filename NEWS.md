@@ -1,6 +1,6 @@
 **Version X.Y.Z**
 
--
+- Fixed string valued dimensions stored as a fixed-length char array, for example `char risk_profile(risk_profile, string16)` as written by xarray ([#878](https://github.com/KNMI/adaguc-server/issues/878)). 
 
 **Version 10.1.0 - 2026-11-25**
 
