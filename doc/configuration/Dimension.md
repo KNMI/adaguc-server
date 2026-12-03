@@ -1,4 +1,4 @@
-Dimension (name,interval,default,units,quantizeperiod,quantizemethod,hidden,fixvalue,type) <value>
+Dimension (name,interval,default,units,quantizeperiod,quantizemethod,hidden,fixvalue,aslayers,type) <value>
 =====================================================
 
 Back to [Configuration](./Configuration.md)
@@ -12,6 +12,7 @@ Back to [Configuration](./Configuration.md)
 -   quantizemethod - Optional, see below
 -   hidden - Optional, hide this dimension from the GetCapabilities document
 -   fixvalue - Optional, fix the value of the dimension. When elevation has a range from 0,10,20,30, you can fixate the value to 20 with fixvalue="20"
+-   aslayers - Optional, advertise one layer per value of this dimension instead of the dimension itself. See [Dimension as layers](#dimension-as-layers)
 -   type - Optional, see [EDR configuration](/doc/configuration/EDRConfiguration/EDR.md)
 -   \<value\> - The name of the dimension in the WMS service
 
@@ -75,3 +76,46 @@ This will convert the following inputs to internal dates:
 -   2015-01-21T15:21:01Z --> 2015-01-21T15:20:00Z
 
 
+
+
+## Dimension as layers
+
+With `aslayers="true"` the Layer is split into one layer per distinct value of that dimension found in the database. Each generated layer
+has the dimension fixed to its value (as with `fixvalue`) and hidden, so it does not appear as a `<Dimension>` in the GetCapabilities document.
+
+This is useful when the dimension is used to distinguish separate products, for example runs of a trajectory model:
+
+```xml
+<Layer type="database">
+  <Name>trajks</Name>
+  <Title>trajks</Title>
+  <FilePath filter="^.*json$">/data/adaguc-data/TRAJKS</FilePath>
+  <Variable>features</Variable>
+  <Dimension name="time" aslayers="true">time</Dimension>
+  <Dimension name="elevation" default="max">elevation</Dimension>
+</Layer>
+```
+
+With three runs in the database, GetCapabilities advertises three layers, each with only the elevation dimension:
+
+- Name: the configured name with the value appended, e.g. `trajks_2026-11-12T080922Z`. In the value, colons are removed and every character
+  other than a letter, a digit, `-` or `.` becomes `_`.
+- Title: the configured title with the value appended, e.g. `trajks 2026-11-12T08:09:22Z`
+
+The other dimensions of a generated layer only advertise the values of the files that match the fixed value. This applies to every
+dimension configured with `fixvalue`.
+
+[AdditionalLayers](AdditionalLayer.md) that have the same dimension show the same value as the generated layer they are added to:
+
+- When the additional layer has `aslayers="true"` on that dimension itself, the generated layer uses the layer that the additional layer
+  generates for the same value.
+- Otherwise a hidden copy of the additional layer is made per value, with the dimension fixed to that value.
+
+New values appear as new layers after the files are scanned. The configured layer itself is not advertised and cannot be requested.
+
+Things to keep in mind:
+
+- Only one Dimension per Layer can have `aslayers="true"`. When more are configured, only the first is used and the others behave as
+  normal dimensions.
+- The values are read from the database on every request to a dataset that has a Layer with an `aslayers` dimension, also for requests to
+  the other layers of that dataset.
