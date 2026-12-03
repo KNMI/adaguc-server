@@ -44,7 +44,7 @@ This is is the layer definition with cloudcover
   <Variable>hih_cld</Variable>
   <Styles>cloudcover</Styles>
   <Dimension name="time" interval="P1D">time</Dimension>
-  <DataPostProc algorithm="ax+b" a="8" b="0" units="octa"/>
+  <DataPostProc algorithm="convert_units" a="8" b="0" units="octa"/>
 </Layer>
 ```
 
