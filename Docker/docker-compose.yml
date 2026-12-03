@@ -133,8 +133,8 @@ services:
       - "SSL_DOMAINS=${EXTERNALADDRESS}"
       - "EXTERNAL_HOSTNAME=${EXTERNALADDRESS}"
     volumes:
-      - /etc/letsencrypt
-      - /cert
+      - nginx-letsencrypt:/etc/letsencrypt
+      - nginx-cert:/cert
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -170,6 +170,8 @@ services:
       - adaguc-network
 volumes:
   adaguc-server-compose-adagucdb-pg17:
+  nginx-letsencrypt:
+  nginx-cert:
 networks:
   adaguc-network:
 #Run

@@ -7,6 +7,7 @@
 - Fixed contour lines on flat data that is exactly a contour level (small dashes and loops), and missing contour lines for data without `_FillValue`.
 - Faster WCS, EDR cube and WMS requests that need no reprojection.
 - WCS GetCoverage with `WIDTH=1&HEIGHT=1` returns one cell.
+- Fixed string valued dimensions stored as a fixed-length char array, for example `char risk_profile(risk_profile, string16)` as written by xarray ([#878](https://github.com/KNMI/adaguc-server/issues/878)).
 
 **Version 10.1.0 - 2026-11-25**
 

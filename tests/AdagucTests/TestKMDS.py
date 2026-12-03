@@ -1,9 +1,7 @@
 import json
 import os
 import re
-import shutil
 
-import netCDF4
 import pytest
 from adaguc.AdagucTestTools import AdagucTestTools
 
@@ -107,12 +105,7 @@ class TestKMDS:
         point layers, and GetCapabilities crashed (SIGSEGV) when it read them as (station, string length) arrays.
         """
         AdagucTestTools().cleanTempDir()
-        source = "TestKMDS/kmds_with_scalar_char_variables.nc"
-        AdagucTestTools().mkdir_p(self.testresultspath)
-        shutil.copyfile(f"{ADAGUC_PATH}/data/datasets/kmds/kmds_alle_stations_10001_202511060920.nc", f"{ADAGUC_PATH}/tests/testresults/{source}")
-        with netCDF4.Dataset(f"{ADAGUC_PATH}/tests/testresults/{source}", "a") as nc:
-            for name in ("nhc", "za"):
-                nc.createVariable(name, "S1").long_name = f"scalar {name} that only carries attributes"
+        source = "kmds/kmds_with_scalar_char_variables.nc"
 
         env = make_adaguc_env()
         status, data, _ = AdagucTestTools().runADAGUCServer(f"source={source.replace('/', '%2F')}&SERVICE=WMS&REQUEST=GetCapabilities", env=env)
