@@ -7,7 +7,6 @@
 - Fixed contour lines on flat data that is exactly a contour level (small dashes and loops), and missing contour lines for data without `_FillValue`.
 - Faster WCS, EDR cube and WMS requests that need no reprojection.
 - WCS GetCoverage with `WIDTH=1&HEIGHT=1` returns one cell.
-- Fixed string valued dimensions stored as a fixed-length char array, for example `char risk_profile(risk_profile, string16)` as written by xarray ([#878](https://github.com/KNMI/adaguc-server/issues/878)).
 - Reading a part of a grid, for tiles with `optimizeextent="true"`, no longer misses cells at the date line, at the edge of a satellite disk and for grids from 0 to 360 degrees.
 - Added `aslayers="true"` for a Layer Dimension: the Layer is advertised as one layer per value of that dimension, for example one layer per model run. See [Dimension as layers](doc/configuration/Dimension.md#dimension-as-layers) ([#853](https://github.com/KNMI/adaguc-server/pull/853)).
 - A Layer with a Dimension with `fixvalue` now only advertises the values of its other dimensions that occur in files matching the fixed value. Before, all values of the other dimensions were advertised.
