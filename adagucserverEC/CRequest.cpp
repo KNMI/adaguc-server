@@ -47,7 +47,6 @@ static const bool CREQUEST_DEBUG = false;
 #include "utils/LayerUtils.h"
 #include "utils/DimensionAsLayers.h"
 #include "utils/LayerMetadataStore.h"
-#include "utils/XMLGenUtils.h"
 #include <json_adaguc.h>
 #include "utils/LayerMetadataToJson.h"
 #include "utils/CRequestUtils.h"
@@ -2010,17 +2009,13 @@ int CRequest::updatedb(std::string tailPath, std::string layerPathToScan, int sc
   if ((scanFlags & CDBFILESCANNER_UPDATEDB) && !srvParam->datasetLocation.empty()) {
     for (auto *dataSource: dataSources) {
       if (!layerHasDimensionAsLayers(*dataSource->cfgLayer)) continue;
-      auto generatedLayers = makeLayersForDimensionValues(srvParam, *dataSource->cfgLayer);
-      for (auto &generatedLayer: generatedLayers) {
+      for (auto &generatedLayer: makeLayersForDimensionValues(srvParam, *dataSource->cfgLayer)) {
         if (generatedLayer.attr.hidden == "true") continue;
-        MetadataLayer metadataLayer;
-        metadataLayer.layer = &generatedLayer;
-        metadataLayer.srvParams = srvParam;
-        if (populateMetadataLayerStruct(&metadataLayer, false) != 0 || storemetadataLayerIntoMetadataDb(&metadataLayer) != 0) {
+        CDataSource generatedDataSource;
+        if (generatedDataSource.setCFGLayer(srvParam, &generatedLayer, -1) != 0 || updateMetaDataTable(&generatedDataSource) != 0) {
           CDBError("Unable to update the metadata for layer %s", makeUniqueLayerName(&generatedLayer).c_str());
           errorHasOccured++;
         }
-        delete metadataLayer.dataSource;
       }
     }
   }

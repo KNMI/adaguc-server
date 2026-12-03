@@ -11,6 +11,9 @@
 #include "LayerMetadataStore.h"
 #include "XMLGenUtils.h"
 
+/** Distinct dimension values per FilePath, filter and dimension, to query them only once */
+typedef std::map<std::string, std::vector<std::string>> DimensionValuesCache;
+
 static const CServerConfig::XMLE_Dimension *findDimensionAsLayers(const CServerConfig::XMLE_Layer &layer) {
   auto it = std::ranges::find_if(layer.Dimension, [](const auto &dim) { return dim.attr.aslayers; });
   return it == layer.Dimension.end() ? nullptr : &(*it);
@@ -32,15 +35,13 @@ static std::string makeLayerNameSuffix(const std::string &value) {
 }
 
 /** Queries the distinct values of the dimension from the database, in ascending order. Layers with the same FilePath and filter share their values via the cache. */
-static std::vector<std::string> queryDimensionValues(CServerParams *srvParam, const CServerConfig::XMLE_Layer &layer, const CServerConfig::XMLE_Dimension &dim, DimensionValuesCache *cache) {
+static std::vector<std::string> queryDimensionValues(CServerParams *srvParam, const CServerConfig::XMLE_Layer &layer, const CServerConfig::XMLE_Dimension &dim, DimensionValuesCache &cache) {
   std::vector<std::string> values;
   if (layer.FilePath.empty()) return values;
 
   std::string cacheKey = layer.FilePath[0].elementValue + "\n" + layer.FilePath[0].attr.filter + "\n" + dim.attr.name;
-  if (cache != nullptr) {
-    auto cached = cache->find(cacheKey);
-    if (cached != cache->end()) return cached->second;
-  }
+  auto cached = cache.find(cacheKey);
+  if (cached != cache.end()) return cached->second;
 
   CDataSource dataSource;
   if (dataSource.setCFGLayer(srvParam, const_cast<CServerConfig::XMLE_Layer *>(&layer), -1) != 0) return values;
@@ -69,15 +70,11 @@ static std::vector<std::string> queryDimensionValues(CServerParams *srvParam, co
     values.push_back(isTimeDim ? makeIsoStringFromDbString(record.get(0)) : record.get(0));
   }
   delete store;
-  if (cache != nullptr) (*cache)[cacheKey] = values;
+  cache[cacheKey] = values;
   return values;
 }
 
 /** Fixes and hides the dimension with the given service name in the layer. Returns false when the layer does not have it. */
-static bool hasDimensionAsLayers(const CServerConfig::XMLE_Layer &layer, const std::string &serviceName) {
-  return std::ranges::any_of(layer.Dimension, [&serviceName](const auto &dim) { return dim.attr.aslayers && dim.elementValue == serviceName; });
-}
-
 static bool fixDimension(CServerConfig::XMLE_Layer &layer, const std::string &serviceName, const std::string &value) {
   bool found = false;
   for (auto &dim: layer.Dimension) {
@@ -98,7 +95,7 @@ static CServerConfig::XMLE_Layer *findLayerByName(CServerParams *srvParam, const
   return nullptr;
 }
 
-std::vector<CServerConfig::XMLE_Layer> makeLayersForDimensionValues(CServerParams *srvParam, const CServerConfig::XMLE_Layer &layer, DimensionValuesCache *cache) {
+static std::vector<CServerConfig::XMLE_Layer> makeLayersForDimensionValues(CServerParams *srvParam, const CServerConfig::XMLE_Layer &layer, DimensionValuesCache &cache) {
   std::vector<CServerConfig::XMLE_Layer> generatedLayers;
   const auto *dimAsLayers = findDimensionAsLayers(layer);
   if (dimAsLayers == nullptr) return generatedLayers;
@@ -132,7 +129,8 @@ std::vector<CServerConfig::XMLE_Layer> makeLayersForDimensionValues(CServerParam
       auto *additionalLayer = findLayerByName(srvParam, additionalLayerRef.elementValue);
       if (additionalLayer == nullptr) continue;
       CServerConfig::XMLE_Layer additionalCopy = *additionalLayer;
-      bool additionalLayerIsExpandedItself = hasDimensionAsLayers(additionalCopy, serviceName);
+      const auto *additionalDimAsLayers = findDimensionAsLayers(additionalCopy);
+      bool additionalLayerIsExpandedItself = additionalDimAsLayers != nullptr && additionalDimAsLayers->elementValue == serviceName;
       if (!fixDimension(additionalCopy, serviceName, value)) continue;
       makeUniqueLayerName(&additionalCopy);
       additionalCopy.Name[0].elementValue += "_" + suffix;
@@ -150,30 +148,27 @@ std::vector<CServerConfig::XMLE_Layer> makeLayersForDimensionValues(CServerParam
   return generatedLayers;
 }
 
+std::vector<CServerConfig::XMLE_Layer> makeLayersForDimensionValues(CServerParams *srvParam, const CServerConfig::XMLE_Layer &layer) {
+  DimensionValuesCache cache;
+  return makeLayersForDimensionValues(srvParam, layer, cache);
+}
+
 int expandDimensionsAsLayers(CServerParams *srvParam) {
   if (srvParam == nullptr || srvParam->cfg == nullptr) return 1;
   auto &layers = srvParam->cfg->Layer;
   if (std::ranges::none_of(layers, layerHasDimensionAsLayers)) return 0;
 
-  // Generate all layers first, the lookup of additional layers needs the original layer list.
-  std::map<size_t, std::vector<CServerConfig::XMLE_Layer>> generatedLayersPerIndex;
-  DimensionValuesCache cache;
-  for (size_t j = 0; j < layers.size(); j++) {
-    if (layerHasDimensionAsLayers(layers[j])) {
-      generatedLayersPerIndex[j] = makeLayersForDimensionValues(srvParam, layers[j], &cache);
-    }
-  }
-
   std::vector<CServerConfig::XMLE_Layer> expandedLayers;
   std::set<std::string> layerNames;
-  for (size_t j = 0; j < layers.size(); j++) {
-    auto generated = generatedLayersPerIndex.find(j);
-    if (generated == generatedLayersPerIndex.end()) {
-      layerNames.insert(makeUniqueLayerName(&layers[j]));
-      expandedLayers.push_back(std::move(layers[j]));
+  DimensionValuesCache cache;
+  for (auto &layer: layers) {
+    if (!layerHasDimensionAsLayers(layer)) {
+      layerNames.insert(makeUniqueLayerName(&layer));
+      // Copied, not moved: the lookup of additional layers needs the original layer list until all layers are generated.
+      expandedLayers.push_back(layer);
       continue;
     }
-    for (auto &generatedLayer: generated->second) {
+    for (auto &generatedLayer: makeLayersForDimensionValues(srvParam, layer, cache)) {
       // Additional layer copies can be shared by several generated layers
       if (layerNames.insert(makeUniqueLayerName(&generatedLayer)).second) {
         expandedLayers.push_back(std::move(generatedLayer));

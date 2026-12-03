@@ -68,6 +68,9 @@ Example config of table above:
 </Layer>
 ```
 
+When the parent layer has a Dimension with `aslayers="true"`, it is split into one layer per value of that dimension. The additional layers
+then show the same value as the generated layer they are added to, see [Dimension as layers](Dimension.md#dimension-as-layers).
+
 Still todo: Aggregate dimensions from all additional layers and
 advertise them in the parent layer. Currently, the parent layer needs to
 cover all possible dates itself, this is also shown in table above, the

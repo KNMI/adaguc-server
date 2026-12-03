@@ -302,7 +302,7 @@ CDBStore::Store *CDBAdapterPostgreSQL::getUniqueValuesForFixedDimensions(const s
   std::string where;
   for (const auto &fixedDimension: fixedDimensions) {
     where += where.empty() ? " where " : " and ";
-    CT::printfconcat(where, "path in (select path from %s where %s = E'%s')", fixedDimension.tableName.c_str(), fixedDimension.columnName.c_str(),
+    CT::printfconcat(where, "path in (select path from %s where %s = '%s')", fixedDimension.tableName.c_str(), fixedDimension.columnName.c_str(),
                      DB->escapeString(fixedDimension.value).c_str());
   }
   std::string query = orderByIndex ? CT::printf("select distinct %s,dim%s from %s%s order by dim%s,%s", name.c_str(), name.c_str(), table.c_str(), where.c_str(), name.c_str(), name.c_str())

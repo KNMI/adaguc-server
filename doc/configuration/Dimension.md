@@ -1,4 +1,4 @@
-Dimension (name,interval,default,units,quantizeperiod,quantizemethod,hidden,fixvalue,type) <value>
+Dimension (name,interval,default,units,quantizeperiod,quantizemethod,hidden,fixvalue,aslayers,type) <value>
 =====================================================
 
 Back to [Configuration](./Configuration.md)
@@ -98,12 +98,24 @@ This is useful when the dimension is used to distinguish separate products, for 
 
 With three runs in the database, GetCapabilities advertises three layers, each with only the elevation dimension:
 
-- Name: the configured name with the value appended, e.g. `trajks_2026-11-12T080922Z` (colons are removed)
+- Name: the configured name with the value appended, e.g. `trajks_2026-11-12T080922Z`. In the value, colons are removed and every character
+  other than a letter, a digit, `-` or `.` becomes `_`.
 - Title: the configured title with the value appended, e.g. `trajks 2026-11-12T08:09:22Z`
 
 The other dimensions of a generated layer only advertise the values of the files that match the fixed value. This applies to every
 dimension configured with `fixvalue`.
 
-AdditionalLayers that have the same dimension are copied per value as hidden layers, so they show the same run as the layer they are added to.
+[AdditionalLayers](AdditionalLayer.md) that have the same dimension show the same value as the generated layer they are added to:
 
-New values appear as new layers after the files are scanned. The configured layer itself is not advertised.
+- When the additional layer has `aslayers="true"` on that dimension itself, the generated layer uses the layer that the additional layer
+  generates for the same value.
+- Otherwise a hidden copy of the additional layer is made per value, with the dimension fixed to that value.
+
+New values appear as new layers after the files are scanned. The configured layer itself is not advertised and cannot be requested.
+
+Things to keep in mind:
+
+- Only one Dimension per Layer can have `aslayers="true"`. When more are configured, only the first is used and the others behave as
+  normal dimensions.
+- The values are read from the database on every request to a dataset that has a Layer with an `aslayers` dimension, also for requests to
+  the other layers of that dataset.
