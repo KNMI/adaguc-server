@@ -26,7 +26,7 @@
   <WCS>
     <Title>BTD_DATA</Title>
     
-    <WCSFormat name="netcdf" driver="NetCDF" mimetype="Content-Type:application/netcdf" options="WRITE_GDAL_TAGS=FALSE,WRITE_LONLAT=FALSE,WRITE_BOTTOMUP=FALSE,ZLEVEL=2,FORMAT=NC4C"/>
+    <WCSFormat name="netcdf" driver="ADAGUCNetCDF" mimetype="Content-Type:application/netcdf"/>
     <WCSFormat name="aaigrid" driver="AAIGrid" mimetype="Content-Type:text/plain" />
     <WCSFormat name="geotiff" driver="GTiff" mimetype="Content-Type:text/plain" />
 
@@ -52,6 +52,8 @@
   <Projection id="EPSG:54030" proj4="+proj=robin +lon_0=0 +x_0=0 +y_0=0 +ellps=WGS84 +datum=WGS84 +units=m +no_defs "/>
   <Projection id="EPSG:32661" proj4="+proj=stere +lat_0=90 +lat_ts=90 +lon_0=0 +k=0.994 +x_0=2000000 +y_0=2000000 +ellps=WGS84 +datum=WGS84 +units=m +no_defs"/>
   <Projection id="EPSG:40000" proj4="+proj=stere +ellps=WGS84 +lat_0=90 +lon_0=0 +no_defs"/>
+  <!-- Geostationary satellite view as seen by Meteosat at 0 degrees east (CGMS/EUMETSAT geometry). Not an EPSG code: the EPSG registry has none for this projection. -->
+  <Projection id="EPSG:40001" proj4="+proj=geos +lon_0=0 +h=35785831 +a=6378169 +b=6356583.8 +sweep=y +units=m +no_defs"/>
   <Projection id="EPSG:900913" proj4=" +proj=merc +a=6378137 +b=6378137 +lat_ts=0.0 +lon_0=0.0 +x_0=0.0 +y_0=0 +k=1.0 +units=m +nadgrids=@null +no_defs"/>
   <Projection id="EPSG:3067" proj4="+proj=utm +zone=35 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs +type=crs"/>
 

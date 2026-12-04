@@ -293,6 +293,27 @@ CDBStore::Store *CDBAdapterPostgreSQL::getUniqueValuesOrderedByIndex(const char 
   return store;
 }
 
+CDBStore::Store *CDBAdapterPostgreSQL::getUniqueValuesForFixedDimensions(const std::string &name, bool orderByIndex, const std::string &table,
+                                                                         const std::vector<FixedDimensionFilter> &fixedDimensions) {
+  CPGSQLDB *DB = getDataBaseConnection();
+  if (DB == NULL) {
+    return NULL;
+  }
+  std::string where;
+  for (const auto &fixedDimension: fixedDimensions) {
+    where += where.empty() ? " where " : " and ";
+    CT::printfconcat(where, "path in (select path from %s where %s = '%s')", fixedDimension.tableName.c_str(), fixedDimension.columnName.c_str(),
+                     DB->escapeString(fixedDimension.value).c_str());
+  }
+  std::string query = orderByIndex ? CT::printf("select distinct %s,dim%s from %s%s order by dim%s,%s", name.c_str(), name.c_str(), table.c_str(), where.c_str(), name.c_str(), name.c_str())
+                                   : CT::printf("select %s from %s%s group by %s order by %s asc", name.c_str(), table.c_str(), where.c_str(), name.c_str(), name.c_str());
+  CDBStore::Store *store = DB->queryToStore(query.c_str());
+  if (store == NULL) {
+    CDBDebug("Query %s failed", query.c_str());
+  }
+  return store;
+}
+
 CDBStore::Store *CDBAdapterPostgreSQL::getReferenceTime(const char *netcdfReferenceTimeDimName, const char *netcdfTimeDimName, const char *timeValue, const char *timeTableName,
                                                         const char *referenceTimeTableName) {
   StopWatch_Measure(">CDBAdapterPostgreSQL::getReferenceTime");
@@ -924,6 +945,9 @@ int CDBAdapterPostgreSQL::dropTable(const char *tablename) {
     CDBError("Query %s failed", query.c_str());
     return 1;
   }
+  if (std::string(tablename) == "layermetadata") {
+    layerMetadataTableReady = false;
+  }
   StopWatch_Measure("<CDBAdapterPostgreSQL::dropTable");
   return 0;
 }
@@ -1104,9 +1128,8 @@ int CDBAdapterPostgreSQL::addFilesToDataBase() {
   return 0;
 }
 
-int CDBAdapterPostgreSQL::storeLayerMetadataBatch(const char *datasetName, const char *layerName, const std::map<std::string, std::string> &metadata) {
-  if (metadata.empty()) return 0;
-  StopWatch_Measure(">CDBAdapterPostgreSQL::storeLayerMetadataBatch");
+int CDBAdapterPostgreSQL::ensureLayerMetadataTable() {
+  if (layerMetadataTableReady) return 0;
   CPGSQLDB *dataBaseConnection = getDataBaseConnection();
   if (dataBaseConnection == NULL) {
     return -1;
@@ -1119,6 +1142,16 @@ int CDBAdapterPostgreSQL::storeLayerMetadataBatch(const char *datasetName, const
     CDBError("\nFAIL: Table layermetadata could not be created: %s", tableColumns.c_str());
     throw(__LINE__);
   }
+  layerMetadataTableReady = true;
+  return 0;
+}
+
+int CDBAdapterPostgreSQL::storeLayerMetadataBatch(const char *datasetName, const char *layerName, const std::map<std::string, std::string> &metadata) {
+  if (metadata.empty()) return 0;
+  StopWatch_Measure(">CDBAdapterPostgreSQL::storeLayerMetadataBatch");
+  int status = ensureLayerMetadataTable();
+  if (status != 0) return status;
+  CPGSQLDB *dataBaseConnection = getDataBaseConnection();
 
   const auto escapedDatasetName = dataBaseConnection->escapeString(datasetName);
   const auto escapedLayerName = dataBaseConnection->escapeString(layerName);

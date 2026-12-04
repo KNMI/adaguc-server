@@ -19,7 +19,7 @@ from netCDF4 import Dataset
 
 from .utils.edr_exception import exc_failed_call
 
-from .covjsonresponse import CovJSONResponse
+from .covjsonresponse import CovJSONResponse, create_coveragejson_response
 from .utils.edr_utils import (
     get_custom,
     get_dataset_from_collection,
@@ -34,6 +34,7 @@ from .utils.edr_utils import (
 
 
 from .netcdf_to_covjson import netcdf_to_covjson
+from .utils.native_grid import NATIVE_CRS, check_crs, get_native_grid_query
 from .utils.ogcapi_tools import call_adaguc
 
 router = APIRouter()
@@ -53,12 +54,13 @@ async def get_collection_cube(
     request: Request,
     response: Response,
     bbox: str,
-    datetime_par: str = Query(default=None, alias="datetime"),
-    parameter_name: Annotated[str, Query(alias="parameter-name", min_length=1)] = None,
-    z_par: Annotated[str, Query(alias="z", min_length=1)] = None,
+    datetime_par: str | None = Query(default=None, alias="datetime"),
+    parameter_name: Annotated[str | None, Query(alias="parameter-name", min_length=1)] = None,
+    z_par: Annotated[str | None, Query(alias="z", min_length=1)] = None,
     resolution_x: float | None = None,
     resolution_y: float | None = None,
-) -> Coverage:
+    crs: str | None = None,
+) -> CovJSONResponse:
     """Returns information in EDR format for a given collection and position"""
     return await get_coll_inst_cube(
         collection_name,
@@ -71,6 +73,7 @@ async def get_collection_cube(
         z_par=z_par,
         resolution_x=resolution_x,
         resolution_y=resolution_y,
+        crs=crs,
     )
 
 
@@ -86,13 +89,15 @@ async def get_coll_inst_cube(
     response: Response,
     bbox: str,
     instance: str | None = None,
-    datetime_par: str = Query(default=None, alias="datetime"),
+    datetime_par: str | None = Query(default=None, alias="datetime"),
     parameter_name_par: Annotated[str | None, Query(alias="parameter-name", min_length=1)] = None,
-    z_par: Annotated[str, Query(alias="z", min_length=1)] = None,
+    z_par: Annotated[str | None, Query(alias="z", min_length=1)] = None,
     resolution_x: float | None = None,
     resolution_y: float | None = None,
-) -> CoverageCollection | Coverage:
-    """Returns information in EDR format for a given collection, instance and position"""
+    crs: str | None = None,
+) -> CovJSONResponse:
+    """Returns information in EDR format for a given collection, instance and position.
+    With crs=native the data is returned on the grid of the source data, for example a rotated pole grid, instead of in EPSG:4326."""
     allowed_params = [
         "bbox",
         "datetime",
@@ -103,6 +108,10 @@ async def get_coll_inst_cube(
         "resolution_x",
         "resolution_y",
     ]
+
+    check_crs(crs, allow_native=True, query_type="cube")
+    if crs == NATIVE_CRS and (resolution_x is not None or resolution_y is not None):
+        raise exc_failed_call("resolution_x and resolution_y cannot be combined with crs=native, which returns the cells of the native grid")
 
     metadata = await get_metadata(collection_name, response=response)
 
@@ -141,7 +150,9 @@ async def get_coll_inst_cube(
         }
         if instance:
             query["dim_reference_time"] = instance_to_iso(instance)
-        if resolution_x is not None and resolution_y is not None:
+        if crs == NATIVE_CRS:
+            query.update(get_native_grid_query(metadata[collection_name][parameter_name]["layer"].get("gridspec"), bbox))
+        elif resolution_x is not None and resolution_y is not None:
             query.update(resx=resolution_x, resy=resolution_y)
         urlrequest = encode_native_query(query, [*custom_dims, vertical_dim])
 
@@ -152,9 +163,8 @@ async def get_coll_inst_cube(
         logger.info("status: %d [%f]", status, time.time() - start)
         if status != 0:
             continue
-        result_dataset = Dataset(f"{parameter_name}.nc", memory=wcs_response)
-
-        coveragejson = netcdf_to_covjson(metadata[collection_name], result_dataset, translate_names, translate_dims)
+        with Dataset(f"{parameter_name}.nc", memory=wcs_response) as result_dataset:
+            coveragejson = netcdf_to_covjson(metadata[collection_name], result_dataset, translate_names, translate_dims)
         if coveragejson is not None:
             coveragejsons.extend(coveragejson)
             for covjson in coveragejson:
@@ -163,9 +173,9 @@ async def get_coll_inst_cube(
     if len(coveragejsons) == 0:
         raise exc_failed_call(f"cube call failed for parameters {','.join(parameter_names)} [{status}]")
     if len(coveragejsons) == 1:
-        return coveragejsons[0]
+        return create_coveragejson_response(coveragejsons[0], response=response)
 
-    return CoverageCollection(coverages=coveragejsons, parameters=parameters)
+    return create_coveragejson_response(CoverageCollection(coverages=coveragejsons, parameters=parameters), response=response)
 
 
 def get_translate_names(metadata: dict) -> dict:

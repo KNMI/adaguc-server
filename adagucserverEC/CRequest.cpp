@@ -42,8 +42,11 @@ static const bool CREQUEST_DEBUG = false;
 #include <CReadFile.h>
 #include <cmath>
 #include <stdexcept>
+#include <unistd.h>
 #include "Definitions.h"
 #include "utils/LayerUtils.h"
+#include "utils/DimensionAsLayers.h"
+#include "utils/LayerMetadataStore.h"
 #include <json_adaguc.h>
 #include "utils/LayerMetadataToJson.h"
 #include "utils/CRequestUtils.h"
@@ -60,14 +63,14 @@ static const bool CREQUEST_DEBUG = false;
 #include "CTime.h"
 #include "CCDFStore.h"
 #include "utils/DimensionKind.h"
-#ifdef ADAGUC_USE_GDAL
-#include "CGDALDataWriter.h"
-#endif
+#include "CGridFileDataWriter.h"
 
 int CRequest::CGI = 0;
 
 // Entry point for all runs
 int CRequest::runRequest() {
+  // Layers with a Dimension configured as aslayers are split into one layer per dimension value
+  expandDimensionsAsLayers(srvParam);
   int status = process_querystring();
   CDFObjectStore::getCDFObjectStore()->clear();
   CConvertGeoJSON::clearFeatureStore();
@@ -89,14 +92,7 @@ int CRequest::generateGetReferenceTimesDoc(std::string &result, CDataSource *dat
 int CRequest::process_wms_getlegendgraphic_request() { return process_all_layers(); }
 int CRequest::process_wms_getfeatureinfo_request() { return process_all_layers(); }
 
-int CRequest::process_wcs_getcoverage_request() {
-#ifndef ADAGUC_USE_GDAL
-  CServerParams::showWCSNotEnabledErrorMessage();
-  return 1;
-#else
-  return process_all_layers();
-#endif
-}
+int CRequest::process_wcs_getcoverage_request() { return process_all_layers(); }
 
 int CRequest::generateOGCGetCapabilities(std::string &XMLdocument) {
   CXMLGen XMLGen;
@@ -1314,7 +1310,7 @@ int CRequest::process_querystring() {
       dErrorOccured = 1;
       setExceptionType(ServiceExceptionType::UnprocessableEntity);
     } else if (srvParam->requestedLayerNames.size() > 1) {
-      // The posted style applies to every layer, so only one layer is allowed
+      // The STYLESHEET style applies to every layer, so only one layer is allowed
       CDBError("ADAGUC Server: STYLESHEET can only be used with one layer, got %zu", srvParam->requestedLayerNames.size());
       dErrorOccured = 1;
       setExceptionType(ServiceExceptionType::UnprocessableEntity);
@@ -2009,6 +2005,21 @@ int CRequest::updatedb(std::string tailPath, std::string layerPathToScan, int sc
       status = CDBFileScanner::updatedb(dataSources[j], tailPath, layerPathToScan, scanFlags);
     }
   }
+
+  // Layers with a Dimension configured as aslayers are advertised as one layer per dimension value: store the metadata of those layers.
+  if ((scanFlags & CDBFILESCANNER_UPDATEDB) && !srvParam->datasetLocation.empty()) {
+    for (auto *dataSource: dataSources) {
+      if (!layerHasDimensionAsLayers(*dataSource->cfgLayer)) continue;
+      for (auto &generatedLayer: makeLayersForDimensionValues(srvParam, *dataSource->cfgLayer)) {
+        if (generatedLayer.attr.hidden == "true") continue;
+        CDataSource generatedDataSource;
+        if (generatedDataSource.setCFGLayer(srvParam, &generatedLayer, -1) != 0 || updateMetaDataTable(&generatedDataSource) != 0) {
+          CDBError("Unable to update the metadata for layer %s", makeUniqueLayerName(&generatedLayer).c_str());
+          errorHasOccured++;
+        }
+      }
+    }
+  }
   if (errorHasOccured) {
     CDBDebug("***** Finished DB Update with %d errors *****", errorHasOccured);
   } else {
@@ -2474,28 +2485,32 @@ int CRequest::handleGetCoverageRequest(CDataSource *firstDataSource) {
 
   CBaseDataWriterInterface *wcsWriter = NULL;
   std::string driverName = "ADAGUCNetCDF";
+  std::string options;
+  std::string mimeType;
   setDimValuesForDataSource(firstDataSource, srvParam);
 
   for (const auto &WCSFormat: srvParam->cfg->WCS[0].WCSFormat) {
     if (srvParam->Format == WCSFormat.attr.name) {
       driverName = WCSFormat.attr.driver;
+      options = WCSFormat.attr.options;
+      mimeType = WCSFormat.attr.mimetype;
       break;
     }
   }
 
-  if (driverName == "ADAGUCNetCDF") {
+  WCSDriver driver = getWCSDriver(driverName, srvParam->Format);
+  if (driver == WCSDriver::Unsupported) {
+    CDBError("%s", getUnsupportedWCSDriverMessage(driverName, srvParam->Format).c_str());
+    return 1;
+  }
+  if (!options.empty() && !CT::equalsIgnoreCase(driverName, "ADAGUCNetCDF")) {
+    CDBWarning("WCSFormat \"%s\": options=\"%s\" are not supported for driver %s and are ignored", srvParam->Format.c_str(), options.c_str(), driverName.c_str());
+  }
+  if (driver == WCSDriver::NetCDF) {
     CDBDebug("Creating CNetCDFDataWriter");
     wcsWriter = new CNetCDFDataWriter();
-  }
-
-#ifdef ADAGUC_USE_GDAL
-  if (wcsWriter == NULL) {
-    wcsWriter = new CGDALDataWriter();
-  }
-#endif
-  if (wcsWriter == NULL) {
-    CDBError("No WCS Writer found");
-    return 1;
+  } else {
+    wcsWriter = new CGridFileDataWriter(driver, mimeType);
   }
   try {
     try {

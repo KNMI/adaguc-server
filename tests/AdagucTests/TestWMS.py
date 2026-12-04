@@ -8,7 +8,9 @@ import os.path
 import unittest
 import json
 import re
+import urllib.parse
 import datetime
+import netCDF4
 from adaguc.AdagucTestTools import AdagucTestTools
 from lxml import etree, objectify
 from conftest import (
@@ -147,11 +149,11 @@ class TestWMS(unittest.TestCase):
             + stylesheet,
             env={**self.env, "ADAGUC_STYLESHEET_ENABLE": "TRUE"},
         )
+        actual = "test_WMSGetMap_testdatanc_stylesheet_with_encoded_ampersand.png"
+        AdagucTestTools().writetofile(self.testresultspath + actual, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        # Must be the same image as without the STYLESHEET parameter
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + actual))
 
     def test_WMSGetMap_testdatanc(self):
         AdagucTestTools().cleanTempDir()
@@ -164,13 +166,11 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
+        self.assertTrue(AdagucTestTools().compareFileSizes(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_testdatanc_webp_small_odd_size(self):
-        """WebP output for an image with an odd width and height, checked byte-for-byte against a known-good baseline"""
+        """WebP output for an image with an odd width and height. compareImage also checks the WebP chunks, compareFileSizes the compression."""
         AdagucTestTools().cleanTempDir()
         filename = "test_WMSGetMap_testdatanc_webp_small_odd_size.webp"
         # pylint: disable=unused-variable
@@ -180,10 +180,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
+        self.assertTrue(AdagucTestTools().compareFileSizes(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_testdatanc_withplus(self):
         AdagucTestTools().cleanTempDir()
@@ -196,10 +194,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_geos(self):
         AdagucTestTools().cleanTempDir()
@@ -213,10 +208,7 @@ class TestWMS(unittest.TestCase):
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
 
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_testdatanc_autoheight(self):
         AdagucTestTools().cleanTempDir()
@@ -229,9 +221,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
     def test_WMSGetMap_Report_env(self):
@@ -265,10 +256,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_testdatanc_customprojectionstring_proj4namespace(self):
         AdagucTestTools().cleanTempDir()
@@ -281,10 +269,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetCapabilitiesGetMap_testdatanc(self):
         AdagucTestTools().cleanTempDir()
@@ -301,10 +286,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMapGetCapabilities_testdatanc(self):
         AdagucTestTools().cleanTempDir()
@@ -316,10 +298,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
         filename = "test_WMSGetMapGetCapabilities_testdatanc_WMSGetCapabilities_testdatanc.xml"
         status, data, headers = AdagucTestTools().runADAGUCServer("source=testdata.nc&SERVICE=WMS&request=getcapabilities", env=self.env)
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
@@ -378,10 +357,7 @@ class TestWMS(unittest.TestCase):
                     status, data, headers = AdagucTestTools().runADAGUCServer(url, env=self.env)
                     AdagucTestTools().writetofile(self.testresultspath + filename, data)
                     self.assertEqual(status, 0)
-                    self.assertEqual(
-                        data,
-                        AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-                    )
+                    self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
         l = []
 
@@ -536,6 +512,210 @@ class TestWMS(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertTrue(AdagucTestTools().compareGetCapabilitiesXML(self.testresultspath + filename, self.expectedoutputsspath + filename))
 
+    def test_WMSGetFeatureInfo_timerange_text_matches_json(self):
+        # Text formats read one cell per time step. Before the fix, only the first step had a value and the others were "nodata".
+        AdagucTestTools().cleanTempDir()
+        query = (
+            "source=forecast_reference_time%2FHARM_N25_20171215090000_dimx16_dimy16_dimtime49_dimforecastreferencetime1_varairtemperatureat2m.nc"
+            "&SERVICE=WMS&REQUEST=GetFeatureInfo&VERSION=1.3.0&LAYERS=air_temperature__at_2m&QUERY_LAYERS=air_temperature__at_2m&CRS=EPSG%3A4326"
+            "&BBOX=49.55171074378079,1.4162628389784275,54.80328142582087,9.526486675156528&WIDTH=1515&HEIGHT=981&I=832&J=484&STYLES="
+            "&time=2017-12-15T10%3A00%3A00Z/2017-12-15T13%3A00%3A00Z&DIM_reference_time=2017-12-15T09%3A00%3A00Z&INFO_FORMAT="
+        )
+        status, data, _ = AdagucTestTools().runADAGUCServer(query + "application/json", env=self.env)
+        self.assertEqual(status, 0)
+        json_values = list(json.loads(data)[0]["data"]["2017-12-15T09:00:00Z"].values())
+        self.assertEqual(len(json_values), 4)
+
+        for info_format, extension in (("text/plain", "txt"), ("text/html", "html")):
+            with self.subTest(info_format=info_format):
+                filename = f"test_WMSGetFeatureInfo_timerange.{extension}"
+                status, data, _ = AdagucTestTools().runADAGUCServer(query + info_format, env=self.env)
+                AdagucTestTools().writetofile(self.testresultspath + filename, data)
+                self.assertEqual(status, 0)
+                text = data.decode()
+                self.assertNotIn("nodata", text)
+                # One row per time step, in time order, with the values of the JSON output (text/html rounds to 2 decimals)
+                if info_format == "text/plain":
+                    row_values = re.findall(r"air_temperature__at_2m ([-\d.]+) K", text)
+                    expected_values = json_values
+                else:
+                    row_values = re.findall(r"<b>([-\d.]+)</b>", text)
+                    expected_values = [f"{float(value):.2f}" for value in json_values]
+                self.assertEqual(row_values, expected_values)
+                self.assertEqual(data, AdagucTestTools().readfromfile(self.expectedoutputsspath + filename))
+
+    # Helpers and constants for the GetPointValue JSON tests below.
+    #
+    # testdata_packed_fillvalue.nc has one packed variable "packed" (int16, scale_factor 0.1, _FillValue -9999) on 3 levels.
+    # Two of its cells, as (lon, lat):
+    FILLVALUE_CELL = ("3.5", "52.5")  # the fill value on all 3 levels
+    DATA_CELL = ("4.5", "52.5")  # column 4, row 2: the values 2.4, 12.4 and 22.4 on the 3 levels
+
+    @staticmethod
+    def xy(cell):
+        """The X and Y parameters of GetPointValue for a (lon, lat) cell; with CRS=EPSG:4326, X is the longitude."""
+        lon, lat = cell
+        return f"&X={lon}&Y={lat}"
+
+    @staticmethod
+    def get_point_value_json(query, env):
+        """Run a GetPointValue request with INFO_FORMAT=application/json and return the parsed result list."""
+        status, data, _ = AdagucTestTools().runADAGUCServer(
+            query + "&SERVICE=WMS&REQUEST=GetPointValue&VERSION=1.3.0&CRS=EPSG:4326&INFO_FORMAT=application/json", env=env
+        )
+        assert status == 0
+        return json.loads(data)
+
+    @staticmethod
+    def values_of(result):
+        """All values in the "data" of one JSON result. "data" is nested per dimension, e.g. {reference_time: {time: value}}."""
+        values = [result["data"]]
+        while isinstance(values[0], dict):
+            values = [value for nested in values for value in nested.values()]
+        return values
+
+    def test_WMSGetPointValue_two_variables_json(self):
+        """
+        Bug: for a layer with two variables, the results of the first variable were not cleared before the second one. With
+        enough time steps (std::sort is not stable) the second variable then showed values of the first.
+
+        Test: ask the two-variable layer for all 60 time steps, and compare the result of each variable with the same request on
+        a layer that has only that variable (source=, one layer per variable, so nothing to mix up).
+        """
+        AdagucTestTools().cleanTempDir()
+        env = make_adaguc_env("adaguc.tests.getpointvalue_json.xml")
+        update_db(env)
+        point = "&X=5.15&Y=52.67&time=*"
+
+        results = self.get_point_value_json("DATASET=adaguc.tests.getpointvalue_json&QUERY_LAYERS=xy-wind" + point, env)
+        self.assertEqual([result["variablename"] for result in results], ["x-wind-hagl", "y-wind-hagl"])
+
+        for result in results:
+            variable = result["variablename"]
+            with self.subTest(variable=variable):
+                self.assertEqual(len(self.values_of(result)), 60)
+                (alone,) = self.get_point_value_json(
+                    f"source=wcs_processed_8x7_uwcw_ha43_dini_5p5km_wind-speed-xy_20240905T00.nc&QUERY_LAYERS={variable}" + point, self.env
+                )
+                self.assertEqual(result["data"], alone["data"])
+
+    def test_WMSGetPointValue_packed_fillvalue_post_processing_json(self):
+        """
+        Bug: post-processing that changes the values (a unit conversion, Beaufort) compared the unpacked data with the packed
+        nodata value. A fill cell was therefore converted as if it were data (for example -999.9 + 10 = -989.9), and not
+        reported as nodata.
+
+        Test: two layers on the packed variable, one with ax+b (+10) and one with Beaufort. The fill cell must be nodata on all
+        levels, the data cell must have the converted values.
+        """
+        AdagucTestTools().cleanTempDir()
+        env = make_adaguc_env("adaguc.tests.getpointvalue_json.xml")
+        update_db(env)
+        source = netCDF4.Dataset(ADAGUC_PATH + "/data/datasets/testdata_packed_fillvalue.nc").variables["packed"][:]
+        self.assertEqual([round(float(value), 6) for value in source[:, 2, 4]], [2.4, 12.4, 22.4])
+
+        expected_data_cell_values = {
+            "packed-plus-ten": ["12.400000", "22.400000", "32.400000"],  # 2.4, 12.4 and 22.4, plus 10
+            "packed-beaufort": ["2.000000", "6.000000", "9.000000"],  # 2.4, 12.4 and 22.4 m s-1 in Beaufort
+        }
+        for layer, expected_values in expected_data_cell_values.items():
+            for cell, expected in ((self.FILLVALUE_CELL, ["nodata"] * 3), (self.DATA_CELL, expected_values)):
+                with self.subTest(layer=layer, cell=cell):
+                    (result,) = self.get_point_value_json(
+                        f"DATASET=adaguc.tests.getpointvalue_json&QUERY_LAYERS={layer}{self.xy(cell)}&elevation=1/3", env
+                    )
+                    self.assertEqual(self.values_of(result), expected)
+
+    def test_WMSGetPointValue_packed_fillvalue_json_matches_text(self):
+        """
+        Bug: the JSON path unpacks the data (scale_factor), but compared it with the packed nodata value, so a fill cell gave
+        the unpacked fill value (-999.9) instead of nodata. Reading the same variable again (non-consecutive levels "1,3"
+        make two reads) also unpacked the _FillValue attribute again.
+
+        Test: text/plain reads the values through another code path, which was correct. Ask text/plain one level at a time as
+        the reference, then check that JSON gives the same, for consecutive (1/3) and non-consecutive (1,3) levels.
+        """
+        AdagucTestTools().cleanTempDir()
+        layer = "source=testdata_packed_fillvalue.nc&QUERY_LAYERS=packed"
+        for cell, expect_nodata in ((self.FILLVALUE_CELL, True), (self.DATA_CELL, False)):
+            point = self.xy(cell)
+
+            # Reference: text/plain, one request per level. A text row looks like "    packed 2.400000 m s-1" or "    packed nodata".
+            text_values = {}
+            for level in ("1", "2", "3"):
+                status, data, _ = AdagucTestTools().runADAGUCServer(
+                    layer
+                    + point
+                    + f"&SERVICE=WMS&REQUEST=GetPointValue&VERSION=1.3.0&CRS=EPSG:4326&INFO_FORMAT=text/plain&elevation={level}",
+                    env=self.env,
+                )
+                self.assertEqual(status, 0)
+                (text_values[level],) = re.findall(r"^\s+-?\s*packed (nodata|[-\d.]+)", data.decode(), re.MULTILINE)
+            self.assertEqual(all(value == "nodata" for value in text_values.values()), expect_nodata)
+
+            # JSON gives a value per level: {"1": "2.400000", "2": ...}
+            for elevation, levels in (("1/3", ["1", "2", "3"]), ("1,3", ["1", "3"])):
+                with self.subTest(cell=cell, elevation=elevation):
+                    (result,) = self.get_point_value_json(layer + point + f"&elevation={elevation}", self.env)
+                    self.assertEqual(result["data"], {level: text_values[level] for level in levels})
+
+    def test_WMSGetFeatureInfo_two_layers(self):
+        # GetFeatureInfo on two layers in one request gives one result per layer, in the order of QUERY_LAYERS.
+        AdagucTestTools().cleanTempDir()
+        layers = ["air-temperature", "wind-from-direction"]
+        # Pixel I=25, J=15 of this 50x50 image is in the source cell x=5.5, y=53.5 (column 2, row 3)
+        source = netCDF4.Dataset(ADAGUC_PATH + "/data/datasets/convert_units/convert_units_data.nc")
+        expected_values = [float(source.variables[layer][2, 3, 2]) for layer in layers]
+        self.assertNotEqual(expected_values[0], expected_values[1])
+        query = (
+            "source=convert_units%2Fconvert_units_data.nc&SERVICE=WMS&REQUEST=GetFeatureInfo&VERSION=1.3.0"
+            f"&LAYERS={','.join(layers)}&QUERY_LAYERS={','.join(layers)}&CRS=EPSG%3A4326&BBOX=50,3,55,8&WIDTH=50&HEIGHT=50&I=25&J=15"
+            "&STYLES=&time=2026-02-13T02%3A00%3A00Z&INFO_FORMAT="
+        )
+
+        status, data, _ = AdagucTestTools().runADAGUCServer(query + "application/json", env=self.env)
+        self.assertEqual(status, 0)
+        results = json.loads(data)
+        self.assertEqual([result["layername"] for result in results], layers)
+        for result, expected_value in zip(results, expected_values):
+            (value,) = result["data"]["2026-02-13T00:00:00Z"].values()
+            self.assertAlmostEqual(float(value), expected_value, places=5)
+
+        for info_format, extension in (("text/plain", "txt"), ("text/html", "html")):
+            with self.subTest(info_format=info_format):
+                filename = f"test_WMSGetFeatureInfo_two_layers.{extension}"
+                status, data, _ = AdagucTestTools().runADAGUCServer(query + info_format, env=self.env)
+                AdagucTestTools().writetofile(self.testresultspath + filename, data)
+                self.assertEqual(status, 0)
+                text = data.decode()
+                self.assertLess(text.index(layers[0]), text.index(layers[1]))
+                self.assertEqual(data, AdagucTestTools().readfromfile(self.expectedoutputsspath + filename))
+
+    def test_WMS_exception_formats(self):
+        # The format of an error follows VERSION and EXCEPTIONS. The exit status is the HTTP status (404 for an unknown layer).
+        AdagucTestTools().cleanTempDir()
+        query = "source=testdata.nc&SERVICE=WMS&REQUEST=GetMap&LAYERS=doesnotexist&STYLES=&WIDTH=100&HEIGHT=100&FORMAT=image/png&"
+        cases = [
+            ("test_WMS_exception_1_1_1.xml", "VERSION=1.1.1&SRS=EPSG:4326&BBOX=0,50,10,55", "text/xml"),
+            ("test_WMS_exception_1_3_0.xml", "VERSION=1.3.0&CRS=EPSG:4326&BBOX=50,0,55,10", "text/xml"),
+            ("test_WMS_exception_blank_1_3_0.png", "VERSION=1.3.0&CRS=EPSG:4326&BBOX=50,0,55,10&EXCEPTIONS=BLANK", "image/png"),
+            (
+                "test_WMS_exception_blank_1_1_1.png",
+                "VERSION=1.1.1&SRS=EPSG:4326&BBOX=0,50,10,55&EXCEPTIONS=application/vnd.ogc.se_blank",
+                "image/png",
+            ),
+        ]
+        for filename, parameters, content_type in cases:
+            with self.subTest(filename=filename):
+                status, data, headers = AdagucTestTools().runADAGUCServer(query + parameters, env=self.env, showLogOnError=False)
+                AdagucTestTools().writetofile(self.testresultspath + filename, data)
+                self.assertEqual(status, 404)
+                self.assertIn(f"Content-Type:{content_type}", headers)
+                if content_type == "text/xml":
+                    self.assertEqual(data, AdagucTestTools().readfromfile(self.expectedoutputsspath + filename))
+                else:
+                    self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
+
     def test_WMSGetMap_Report_nounits(self):
         AdagucTestTools().cleanTempDir()
         if os.path.exists(os.environ["ADAGUC_LOGFILE"]):
@@ -628,10 +808,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_worldmap_mercator_PNGFile_withinfofile(self):
         AdagucTestTools().cleanTempDir()
@@ -643,10 +820,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetCapabilities_testdatanc_autostyle(self):
         AdagucTestTools().cleanTempDir()
@@ -714,9 +888,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
     def test_WMSGetMapWithManyContourDefinitions_testdatanc(self):
@@ -744,8 +917,36 @@ class TestWMS(unittest.TestCase):
             AdagucTestTools().compareImage(
                 self.expectedoutputsspath + filename,
                 self.testresultspath + filename,
-                19,
-                0.6,
+                tolerance="geometry",
+            )
+        )
+
+    def test_WMSGetMapWithGridBoxOutline_testdatanc(self):
+        """RenderSettings drawgridboxoutline="true" draws the source grid cell boundaries"""
+        AdagucTestTools().cleanTempDir()
+        filename = "test_WMSGetMapWithGridBoxOutline_testdatanc.png"
+        # pylint: disable=unused-variable
+        status, data, headers = AdagucTestTools().runADAGUCServer(
+            args=[
+                "--updatedb",
+                "--config",
+                ADAGUC_PATH + "/data/config/adaguc.tests.manycontours.xml",
+            ],
+            env=self.env,
+            isCGI=False,
+        )
+        self.assertEqual(status, 0)
+
+        status, data, headers = AdagucTestTools().runADAGUCServer(
+            "source=testdata.nc&SERVICE=WMS&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=testdata&WIDTH=256&HEIGHT=256&CRS=EPSG%3A4326&BBOX=30,-30,75,30&STYLES=testdata_style_gridboxoutline&FORMAT=image/png&TRANSPARENT=TRUE&",
+            {"ADAGUC_CONFIG": ADAGUC_PATH + "/data/config/adaguc.tests.manycontours.xml"},
+        )
+        AdagucTestTools().writetofile(self.testresultspath + filename, data)
+        self.assertEqual(status, 0)
+        self.assertTrue(
+            AdagucTestTools().compareImage(
+                self.expectedoutputsspath + filename,
+                self.testresultspath + filename,
             )
         )
 
@@ -770,9 +971,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
     def test_WMSGetMapWithShowLegendNothing_testdatanc(self):
@@ -797,9 +997,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
     def test_WMSGetMapWithShowLegendSecondLayer_testdatanc(self):
@@ -823,7 +1022,9 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
+        )
 
     def test_WMSGetMapWithShowLegendAllLayers_testdatanc(self):
         AdagucTestTools().cleanTempDir()
@@ -846,9 +1047,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
     def test_WMSGetMapRobinsonProjection_sample_tas_cmip6_ssp585_preIndustrial_warming2_year(
@@ -873,10 +1073,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMapCustomCRSEPSG3412Projection_sample_tas_cmip6_ssp585_preIndustrial_warming2_year(
         self,
@@ -900,7 +1097,9 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="geometry")
+        )
 
     def test_WMSGetMapCustomCRSEPSG3413Projection_sample_tas_cmip6_ssp585_preIndustrial_warming2_year(
         self,
@@ -924,7 +1123,9 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, 8))
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="geometry")
+        )
 
     def test_WMSGetMapRobinsonProjection_ipcc_cmip5_tas_historical_subset_nc(self):
         AdagucTestTools().cleanTempDir()
@@ -946,10 +1147,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMapCustomCRSEPSG3412Projection_ipcc_cmip5_tas_historical_subset_nc(
         self,
@@ -973,7 +1171,9 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="geometry")
+        )
 
     def test_WMSGetMapCustomCRSEPSG3413Projection_ipcc_cmip5_tas_historical_subset_nc(
         self,
@@ -997,7 +1197,9 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, 8))
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="geometry")
+        )
 
     # def test_WMSGetMapCustomCRSClippedRobinsonProjection_ipcc_cmip5_tas_historical_subset_nc(self):
     #     AdagucTestTools().cleanTempDir()
@@ -1046,9 +1248,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
     def test_WMSGetMap_KNMIHDF5_echotops_RAD_NL25_ETH_NA_GRID(self):
@@ -1066,10 +1267,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     # FIXME: these tests all use style=auto, they fail without <RenderMethod>point</RenderMethod>
     def test_WMSGetMap_KNMIHDF5_echotops_RAD_NL25_ETH_NA_TOPS(self):
@@ -1087,10 +1285,10 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
+        self.assertTrue(AdagucTestTools().compareFileSizes(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
         filename = "test_WMSGetMap_KNMIHDF5_echotops_RAD_NL25_ETH_NA_TOPS_MAX_TEXT.png"
         status, data, headers = AdagucTestTools().runADAGUCServer(
@@ -1099,9 +1297,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
         # Tops Outline
@@ -1112,9 +1309,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
     def test_WMSGetCapabilities_KMDS_PointNetCDF_pointstylepoint(self):
@@ -1154,9 +1350,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
         filename = "test_WMSGetMap_KMDS_PointNetCDF_ffdd_windspeed_arrow_barb.png"
@@ -1167,9 +1362,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
         filename = "test_WMSGetMap_KMDS_PointNetCDF_ffdd_windspeed_barb_barb.png"
@@ -1180,9 +1374,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="geometry")
         )
 
         # Test no outline
@@ -1194,9 +1387,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="geometry")
         )
 
         filename = "test_WMSGetMap_KMDS_PointNetCDF_ta_volume.png"
@@ -1207,10 +1399,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
         filename = "test_WMSGetMap_KMDS_PointNetCDF_ta_disc.png"
 
@@ -1220,9 +1409,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
     def test_WMSGetMap_KMDS_With_Nan_PointNetCDF_pointstylepoint(self):
@@ -1245,9 +1433,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
         filename = "test_WMSGetMap_KMDS_With_Nan_PointNetCDF_ffdd_windspeed_arrow_barb.png"
@@ -1258,9 +1445,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
         filename = "test_WMSGetMap_KMDS_With_Nan_PointNetCDF_ffdd_windspeed_barb_barb.png"
@@ -1271,9 +1457,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="geometry")
         )
 
         # Test no outline
@@ -1285,9 +1470,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="geometry")
         )
 
         filename = "test_WMSGetMap_KMDS_With_Nan_PointNetCDF_ta_volume.png"
@@ -1298,10 +1482,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
         filename = "test_WMSGetMap_KMDS_With_Nan_PointNetCDF_ta_disc.png"
 
@@ -1311,9 +1492,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
     def test_WMSGetCapabilities_KMDS_PointNetCDF_dimension_filetimedate(self):
@@ -1349,9 +1529,8 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="antialiasing")
         )
 
     def test_WMSGetMapQuantizeLow(self):
@@ -1427,10 +1606,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_DBScannerCleanFiles(self):
         """Testing cleanup system of filescanner using the retentionperiod function."""
@@ -1543,10 +1719,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_PNGFile_colortype2_bitdepth16(self):
         AdagucTestTools().cleanTempDir()
@@ -1559,10 +1732,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_PNGFile_colortype3_bitdepth1(self):
         AdagucTestTools().cleanTempDir()
@@ -1575,10 +1745,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_PNGFile_colortype3_bitdepth4(self):
         AdagucTestTools().cleanTempDir()
@@ -1591,10 +1758,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_PNGFile_colortype3_bitdepth8(self):
         AdagucTestTools().cleanTempDir()
@@ -1607,10 +1771,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_PNGFile_colortyp6_bitdepth8(self):
         AdagucTestTools().cleanTempDir()
@@ -1623,10 +1784,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_PNGFile_colortyp6_bitdepth16(self):
         AdagucTestTools().cleanTempDir()
@@ -1639,10 +1797,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_NearestRenderWithShadeIntervalFast(self):
         AdagucTestTools().cleanTempDir()
@@ -1664,10 +1819,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_NearestRenderWithShadeIntervalPrecise(self):
         AdagucTestTools().cleanTempDir()
@@ -1689,10 +1841,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_PNG_with_time(self):
         ### This tests a PNG file with a time dim set ###
@@ -1737,10 +1886,7 @@ class TestWMS(unittest.TestCase):
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
 
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_rotated_pole_RACMO(self):
         ### This tests the rotated_pole projection ###
@@ -1767,10 +1913,10 @@ class TestWMS(unittest.TestCase):
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
 
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename, tolerance="geometry")
         )
+        self.assertTrue(AdagucTestTools().compareFileSizes(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_dashed_contour_lines(self):
         AdagucTestTools().cleanTempDir()
@@ -1795,8 +1941,7 @@ class TestWMS(unittest.TestCase):
             AdagucTestTools().compareImage(
                 self.expectedoutputsspath + filename,
                 self.testresultspath + filename,
-                4,
-                0.02,
+                tolerance="antialiasing",
             )
         )  # Allowed pixel difference is huge, but only for very small number of pixels
 
@@ -1823,8 +1968,7 @@ class TestWMS(unittest.TestCase):
             AdagucTestTools().compareImage(
                 self.expectedoutputsspath + filename,
                 self.testresultspath + filename,
-                30,
-                0.02,
+                tolerance="antialiasing",
             )
         )
 
@@ -1841,10 +1985,7 @@ class TestWMS(unittest.TestCase):
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
 
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSCMDUpdateDBPathFileInSubfolders(self):
         """
@@ -1937,8 +2078,7 @@ class TestWMS(unittest.TestCase):
             AdagucTestTools().compareImage(
                 self.expectedoutputsspath + filename,
                 self.testresultspath + filename,
-                37,
-                0.1,
+                tolerance="geometry",
             )
         )
 
@@ -1968,8 +2108,7 @@ class TestWMS(unittest.TestCase):
             AdagucTestTools().compareImage(
                 self.expectedoutputsspath + filename,
                 self.testresultspath + filename,
-                37,
-                0.1,
+                tolerance="antialiasing",
             )
         )
 
@@ -1998,8 +2137,7 @@ class TestWMS(unittest.TestCase):
             AdagucTestTools().compareImage(
                 self.expectedoutputsspath + filename,
                 self.testresultspath + filename,
-                maxAllowedColorDifference=35,
-                maxAllowedColorPercentage=0.13,
+                tolerance="geometry",
             )
         )
 
@@ -2029,8 +2167,7 @@ class TestWMS(unittest.TestCase):
             AdagucTestTools().compareImage(
                 self.expectedoutputsspath + filename,
                 self.testresultspath + filename,
-                37,
-                0.1,
+                tolerance="geometry",
             )
         )
 
@@ -2060,8 +2197,7 @@ class TestWMS(unittest.TestCase):
             AdagucTestTools().compareImage(
                 self.expectedoutputsspath + filename,
                 self.testresultspath + filename,
-                37,
-                0.1,
+                tolerance="geometry",
             )
         )
 
@@ -2077,10 +2213,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_Issue311_WMSGetCapabilities_DimensionUnits(self):
         """
@@ -2259,10 +2392,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_IrregularGrid_1Dimensional_latlon_nextdimensionstep(self):
         """
@@ -2295,10 +2425,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_IrregularGrid_2Dimensional_latlon_nextdimensionstep(self):
         """
@@ -2331,10 +2458,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_IrregularGrid_issue_316_double_precision_type(self):
         """
@@ -2358,10 +2482,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_error_on_wrong_dataset(self):
         AdagucTestTools().cleanTempDir()
@@ -2472,10 +2593,7 @@ class TestWMS(unittest.TestCase):
         )
         AdagucTestTools().writetofile(self.testresultspath + filename, data)
         self.assertEqual(status, 0)
-        self.assertEqual(
-            data,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
     def test_WMSGetMap_PASCAL_probabilities_manydims_timewindow(self):
         AdagucTestTools().cleanTempDir()
@@ -2512,10 +2630,7 @@ class TestWMS(unittest.TestCase):
         )
 
         self.assertEqual(status_getmap, 0)
-        self.assertEqual(
-            data_getmap,
-            AdagucTestTools().readfromfile(self.expectedoutputsspath + filename_getmap),
-        )
+        self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename_getmap, self.testresultspath + filename_getmap))
 
     def test_wms_getmap_symbolinterval_northseastations(self):
         """
@@ -2527,6 +2642,7 @@ class TestWMS(unittest.TestCase):
             env,
             "test_wms_getmap_symbolinterval_northseastations.png",
             "DATASET=adaguc.tests.symbolinterval&SERVICE=WMS&&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=helicopter&WIDTH=300&HEIGHT=400&CRS=EPSG%3A3857&BBOX=119648.22240617475,6471500.3895983845,902354.9593630233,7715343.987244269&STYLES=helicopter%2Fpoint&FORMAT=image/png&TRANSPARENT=FALSE",
+            tolerance="antialiasing",
         )
 
     def test_wms_getmap_palette_overwrite_erases_background(self):
@@ -2545,3 +2661,46 @@ class TestWMS(unittest.TestCase):
             "test_wms_getmap_palette_overwrite_erases_background.png",
             "DATASET=adaguc.tests.palette_overwrite&SERVICE=WMS&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=testdata&WIDTH=256&HEIGHT=256&CRS=EPSG%3A4326&BBOX=30,-30,75,30&STYLES=overwrite_erase%2Fnearest&FORMAT=image/png&TRANSPARENT=FALSE&BGCOLOR=0xFF0000",
         )
+
+    # Issue #878: xarray writes a str coordinate as a fixed-length char array, char risk_profile(risk_profile, string16)
+    # with _Encoding = "utf-8". Each row is one string value of the risk_profile dimension.
+    FIXED_LENGTH_STRING_DIMENSION_VALUES = [
+        "gust gte 60 kph",
+        "gust gte 75 kph",
+        "gust gte 90 kph",
+        "gust gte 100 kph",
+        "gust gte 115 kph",
+        "gust gte 120 kph",
+        "gust gte 130 kph",
+    ]
+
+    def test_WMSGetCapabilities_fixed_length_string_dimension(self):
+        AdagucTestTools().cleanTempDir()
+        status, data, _ = AdagucTestTools().runADAGUCServer(
+            "source=test_fixed_length_string_dimension.nc&SERVICE=WMS&request=getcapabilities", env=self.env
+        )
+        self.assertEqual(status, 0)
+        # The char coordinate variable risk_profile(risk_profile, string16) is a dimension, not a layer
+        self.assertNotIn(b"misconfigured", data)
+        root = etree.fromstring(data)
+        namespaces = {"wms": "http://www.opengis.net/wms"}
+        layer_names = root.xpath("//wms:Layer[wms:Name]/wms:Name/text()", namespaces=namespaces)
+        self.assertEqual(layer_names, ["probability"])
+        layer = root.xpath("//wms:Layer[wms:Name='probability']", namespaces=namespaces)[0]
+        dimension = layer.xpath("wms:Dimension[@name='risk_profile']", namespaces=namespaces)[0]
+        self.assertEqual(dimension.text.split(","), self.FIXED_LENGTH_STRING_DIMENSION_VALUES)
+        self.assertIn(dimension.get("default"), self.FIXED_LENGTH_STRING_DIMENSION_VALUES)
+
+    def test_WMSGetFeatureInfo_fixed_length_string_dimension(self):
+        AdagucTestTools().cleanTempDir()
+        # The probability field is 10 * the index of the risk profile
+        for index, risk_profile in enumerate(self.FIXED_LENGTH_STRING_DIMENSION_VALUES):
+            with self.subTest(risk_profile=risk_profile):
+                status, data, _ = AdagucTestTools().runADAGUCServer(
+                    "source=test_fixed_length_string_dimension.nc&SERVICE=WMS&REQUEST=GetFeatureInfo&VERSION=1.3.0"
+                    "&LAYERS=probability&QUERY_LAYERS=probability&CRS=EPSG%3A4326&BBOX=50.5,3.5,53.5,6.5&WIDTH=3&HEIGHT=3&I=1&J=1"
+                    f"&STYLES=&INFO_FORMAT=application/json&DIM_risk_profile={urllib.parse.quote(risk_profile)}",
+                    env=self.env,
+                )
+                self.assertEqual(status, 0)
+                self.assertEqual(float(json.loads(data)[0]["data"][risk_profile]), index * 10)

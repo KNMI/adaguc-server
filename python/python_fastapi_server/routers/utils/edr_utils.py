@@ -9,10 +9,10 @@ KNMI
 """
 
 from __future__ import annotations
-import json
 import logging
 import math
 import re
+from typing import Any
 from urllib.parse import urlencode
 from datetime import datetime, timezone
 
@@ -44,6 +44,8 @@ from .edr_exception import (
 )
 
 from .ogcapi_tools import call_adaguc
+from .json_utils import pydantic_json_loads
+from .native_grid import EPSG_4326_CRS_DETAILS, EXTENT_CRS_WKT, NATIVE_CRS, get_collection_native_crs_details
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +203,7 @@ def get_extent_from_md(metadata: dict, parameter: str):
     bbox = [metadata[parameter]["layer"]["latlonbox"]]
     if bbox is None:
         return None, None
-    crs = 'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]]'
+    crs = EXTENT_CRS_WKT
     spatial = Spatial(bbox=bbox, crs=crs)
 
     interval, time_values = get_times_for_collection(metadata)
@@ -291,12 +293,7 @@ def get_collectioninfo_from_md(
         query_type="position",
         default_output_format="CoverageJSON",
         output_formats=["CoverageJSON"],
-        crs_details=[
-            {
-                "crs": "EPSG:4326",
-                "wkt": 'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.01745329251994328,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]]',
-            }
-        ],
+        crs_details=[EPSG_4326_CRS_DETAILS],
     )
     position_link = EDRQueryLink(
         href=f"{base_url}/position",
@@ -305,16 +302,23 @@ def get_collectioninfo_from_md(
         title="Position query",
         variables=position_variables,
     )
+    cube_crs_details = [EPSG_4326_CRS_DETAILS]
+    # The cube can also return the grid of the data itself, like a rotated pole grid, with crs=native.
+    # Its crs_details also give the extent of that grid in native coordinates, to choose a bbox from.
+    native_crs_details = get_collection_native_crs_details(
+        [
+            metadata[param]["layer"].get("gridspec")
+            for param in metadata
+            if param not in ["baselayer", "overlay"] and metadata[param]["layer"].get("enable_edr") is True
+        ]
+    )
+    if native_crs_details is not None:
+        cube_crs_details.append(native_crs_details)
     cube_variables = Variables(
         query_type="cube",
         default_output_format="CoverageJSON",
         output_formats=["CoverageJSON"],
-        crs_details=[
-            {
-                "crs": "EPSG:4326",
-                "wkt": 'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563,AUTHORITY["EPSG","7030"]],AUTHORITY["EPSG","6326"]],PRIMEM["Greenwich",0,AUTHORITY["EPSG","8901"]],UNIT["degree",0.01745329251994328,AUTHORITY["EPSG","9122"]],AUTHORITY["EPSG","4326"]]',
-            }
-        ],
+        crs_details=cube_crs_details,
     )
     cube_link = EDRQueryLink(
         href=f"{base_url}/cube",
@@ -395,7 +399,10 @@ def get_collectioninfo_from_md(
     parameter_info = get_params_for_dataset(metadata, collection_name, primary_extent)
     collections = []
 
+    # The crs values a query accepts; EDR requires the crs parameter to be one of these
     crs = ["EPSG:4326"]
+    if native_crs_details is not None:
+        crs.append(NATIVE_CRS)
 
     output_formats = ["CoverageJSON"]
     if subcollection_name is not None:
@@ -549,7 +556,7 @@ def get_params_for_dataset(metadata: dict, dataset_name: str, primary_extent: Ex
     return parameter_names
 
 
-def handle_metadata(metadata: dict):
+def handle_metadata(metadata: dict) -> dict:
     collections = {}
     for dataset in metadata:
         # Check if there is something configured for this dataset, otherwise continue.
@@ -572,7 +579,7 @@ def handle_metadata(metadata: dict):
     return collections
 
 
-async def get_metadata(collection_name: str = "", instance: str = "", response: Response = None) -> dict:
+async def get_metadata(collection_name: str = "", instance: str = "", response: Response | None = None) -> dict[str, Any]:
     """Get metadata from ADAGUC.
 
     This method will either return a dictionary representing the metadata, or throw an exception
@@ -597,10 +604,9 @@ async def get_metadata(collection_name: str = "", instance: str = "", response: 
     if trace_timing is not None and response is not None:
         response.headers.append("X-Trace-Timings-Metadata", trace_timing)
 
-    raw_response = metadata_response.decode("UTF-8")
     try:
-        parsed_json = json.loads(raw_response)
-    except json.JSONDecodeError:
+        parsed_json = pydantic_json_loads(metadata_response)
+    except ValueError:
         raise exc_failed_call("Failed to query metadata: couldn't parse json response")
 
     # If metadata call failed, try to decipher response

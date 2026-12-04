@@ -10,7 +10,7 @@ further operations are applied. The modified data can be visualized
 using WMS and retrieved using WCS. DataPostprocessors can be for example
 simple unit conversions from Kelvin to Celsius.
 
--   algorithm - The Datapostprocessor to choose, e.g. "ax+b"
+-   algorithm - The Datapostprocessor to choose, e.g. "convert_units"
 -   a - Input value a
 -   b - Input value b
 -   c - Input value c
@@ -20,7 +20,7 @@ simple unit conversions from Kelvin to Celsius.
 
 # Current data postprocessors:
 
-1.  *CDPPAXplusB*             `algorithm="ax+b"`: Linear transformation ax+b - Suitable for unit conversions
+1.  `algorithm="ax+b"`: Linear transformation ax+b. Another name for `convert_units`, which is preferred in new configurations
 2.  *CDPPIncludeLayer*        `algorithm="include_layer"`: Include another layer into your layer as new  dataobject
 3.  *CDPPDATAMASK*            `algorithm="datamask"`: Mask one variable with another variable with several options
 4.  *CDPPMSGCPPVisibleMask*   `algorithm="msgcppvisiblemask"` - Display the visible part of the disk
@@ -46,12 +46,14 @@ simple unit conversions from Kelvin to Celsius.
 New datapost processors can be implemented via
 [CDataPostProcessor.cpp](../../adagucserverEC/CDataPostProcessors/CDataPostProcessor.cpp)
 
-## 1. ax+b: Linear transformation ax+b - Suitable for unit conversions
+## 1. ax+b: Linear transformation ax+b (same as convert_units)
 -------------------------------------------------------------------
+
+`algorithm="ax+b"` is another name for `algorithm="convert_units"` and does the same, see [21. convert_units](#21-cdatapostprocessor_convertunits--algorithmconvert_units). Both apply `newval = oldval * a + b` and set the `units`. `convert_units` is preferred in new configurations.
 
 Example to convert cloudcover fraction to octa:
 ```xml
-<DataPostProc algorithm="ax+b" a="8" b="0" units="octa"/>
+<DataPostProc algorithm="convert_units" a="8" b="0" units="octa"/>
 ```
 
 ## 2. include_layer: Include another layer into your layer as new dataobject
@@ -535,10 +537,10 @@ Attributes:
 
 This DataPostProcessor enables unit conversions to the data object(s) of a variable. It can either just change the name of a unit (implemented by using `a="1.0"` and `b="0"`) or it can recalculate the values using the formula `newval = oldval * a + b`. The units are replaced with the specified value of the `units` attribute.
 
-The DataPostProcessors `ax+b`, `toknots` and `windspeed_knots_to_ms` are also implemented by the convert_units` DataPostProcessor:
-- `algorithm="ax+b"` is equivalent to `algorithm="convert_units"`
+The DataPostProcessors `ax+b`, `toknots` and `windspeed_knots_to_ms` are also implemented by the `convert_units` DataPostProcessor:
+- `algorithm="ax+b"` is equivalent to `algorithm="convert_units"` (`convert_units` is preferred in new configurations)
 - `algorithm="toknots"` is equivalent to `algorithm="convert_units" a="1.9438" b="0" from_units="m/s,m s-1" units="kts"`
-- `algorithm="windspeed_knots_to_ms"` is equivalent to `algorithm="windspeed_knots_to_ms" a="0.6144" b="0" from_units="kts,knots" units="m/s"`
+- `algorithm="windspeed_knots_to_ms"` is equivalent to `algorithm="convert_units" a="0.5144" b="0" from_units="kts,knots" units="m s-1"`
 
 In the example below the DataPostProc converts the wind-speed-kts data object to m/s, but leaves the wind-direction data object unchanged:
 ```
