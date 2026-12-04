@@ -9,7 +9,6 @@ from conftest import (
     make_adaguc_env,
     run_adaguc_and_compare_image,
     update_db,
-    write_polar_stereographic_longitude_grid,
 )
 
 
@@ -203,11 +202,8 @@ class TestGenericImageWarper:
         lie over both the eastern and the western edge: they must be drawn at both, without a gap at the edges of the map.
         """
         env = make_adaguc_autoresource_env(self.testresultspath, self.expectedoutputsspath)
-        filename = "test_getmap_reprojected_grid_has_no_gap_at_the_dateline.nc"
-        write_polar_stereographic_longitude_grid(self.testresultspath + filename)
-        # The autoresource configuration also reads files from tests/testresults
         status, data, _ = AdagucTestTools().runADAGUCServer(
-            f"source=TestGenericImageWarper/{filename}&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=longitude"
+            "source=polar_stereographic_longitude/polar_stereographic_longitude.nc&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=longitude"
             f"&WIDTH=360&HEIGHT={height}&CRS={crs.replace(':', '%3A')}&BBOX={bbox}&STYLES=auto%2Fnearest&FORMAT=image/png&TRANSPARENT=TRUE",
             env=env,
         )

@@ -16,7 +16,6 @@ import pytest
 from netCDF4 import Dataset
 from PIL import Image, TiffImagePlugin
 from adaguc.AdagucTestTools import AdagucTestTools
-from conftest import write_polar_stereographic_longitude_grid
 from conftest import make_adaguc_env, update_db
 
 ADAGUC_PATH = os.environ["ADAGUC_PATH"]
@@ -80,48 +79,14 @@ def read_source_values(filename: str, variable: str):
         return np.array(dataset.variables[variable][:])
 
 
+# The grids of data/datasets/cell_number_grid, see create_cell_number_grid.py there
 CELL_NUMBER_GRID_CELLS = 60
 CELL_NUMBER_GRID_CELLSIZE = 0.1
 
 
-def write_cell_number_grid(path: str, x_ascending: bool, y_ascending: bool):
-    """
-    Writes a lat/lon grid of 60 x 60 cells of 0.1 degree, from 0 to 6 degrees. Every cell holds row * 1000 + column
-    (row 0 is the most southern, column 0 the most western), whatever the order in which x and y are stored.
-    """
-    centres = (np.arange(CELL_NUMBER_GRID_CELLS) + 0.5) * CELL_NUMBER_GRID_CELLSIZE
-    x, y = centres, centres
-    rows, columns = np.meshgrid(np.arange(CELL_NUMBER_GRID_CELLS), np.arange(CELL_NUMBER_GRID_CELLS), indexing="ij")
-    cells = (rows * 1000 + columns).astype("f4")
-    if not x_ascending:
-        x, cells = x[::-1], cells[:, ::-1]
-    if not y_ascending:
-        y, cells = y[::-1], cells[::-1, :]
-    with Dataset(path, "w") as dataset:
-        dataset.createDimension("lon", len(x))
-        dataset.createDimension("lat", len(y))
-        dataset.createDimension("time", 1)
-        lon = dataset.createVariable("lon", "f8", ("lon",))
-        lon.standard_name = "longitude"
-        lon.units = "degrees_east"
-        lon[:] = x
-        lat = dataset.createVariable("lat", "f8", ("lat",))
-        lat.standard_name = "latitude"
-        lat.units = "degrees_north"
-        lat[:] = y
-        time = dataset.createVariable("time", "f8", ("time",))
-        time.standard_name = "time"
-        time.units = "seconds since 2020-01-01 00:00:00"
-        time[:] = [0]
-        cell = dataset.createVariable("cell", "f4", ("time", "lat", "lon"))
-        cell.long_name = "row * 1000 + column of the cell in the grid"
-        cell.units = "1"
-        cell[0] = cells
-
-
 def assert_pixels_have_the_cell_at_their_centre(netcdf: bytes, width: int, height: int):
     """
-    Checks a result of a grid of write_cell_number_grid: every pixel has the value of the source cell at its centre,
+    Checks a result of a grid of data/datasets/cell_number_grid: every pixel has the value of the source cell at its centre,
     or of either cell when the centre is on the edge of two cells.
     """
     with Dataset("filename.nc", memory=netcdf) as dataset:
@@ -960,13 +925,10 @@ class TestWCS:
         the order in which x and y are stored.
         """
         AdagucTestTools().cleanTempDir()
-        filename = f"test_WCSGetCoverageNetCDF4_fewer_pixels_than_cells_{orientation}.nc"
-        write_cell_number_grid(self.testresultspath + filename, "xasc" in orientation, "yasc" in orientation)
         extent = CELL_NUMBER_GRID_CELLS * CELL_NUMBER_GRID_CELLSIZE
         size = CELL_NUMBER_GRID_CELLS // cells_per_pixel
-        # The autoresource configuration also reads files from tests/testresults
         status, data, _ = AdagucTestTools().runADAGUCServer(
-            f"source=TestWCS/{filename}&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=cell&CRS=EPSG%3A4326&FORMAT=NetCDF4"
+            f"source=cell_number_grid/cell_number_grid_{orientation}.nc&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=cell&CRS=EPSG%3A4326&FORMAT=NetCDF4"
             f"&BBOX=0,0,{extent},{extent}&WIDTH={size}&HEIGHT={size}",
             env=self.env,
         )
@@ -984,13 +946,11 @@ class TestWCS:
         The bbox starts `shift` cells after the lower edge of cell `first_cell`, which puts cell edges on pixel centres.
         """
         AdagucTestTools().cleanTempDir()
-        filename = f"test_WCSGetCoverageNetCDF4_as_many_pixels_as_cells_or_more_{orientation}.nc"
-        write_cell_number_grid(self.testresultspath + filename, "xasc" in orientation, "yasc" in orientation)
         start = (first_cell + shift) * CELL_NUMBER_GRID_CELLSIZE
         end = start + cells * CELL_NUMBER_GRID_CELLSIZE
         size = cells * pixels_per_cell
         status, data, _ = AdagucTestTools().runADAGUCServer(
-            f"source=TestWCS/{filename}&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=cell&CRS=EPSG%3A4326&FORMAT=NetCDF4"
+            f"source=cell_number_grid/cell_number_grid_{orientation}.nc&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=cell&CRS=EPSG%3A4326&FORMAT=NetCDF4"
             f"&BBOX={start!r},{start!r},{end!r},{end!r}&WIDTH={size}&HEIGHT={size}",
             env=self.env,
         )
@@ -1033,13 +993,10 @@ class TestWCS:
         stripe along a whole latitude.
         """
         AdagucTestTools().cleanTempDir()
-        filename = "test_WCSGetCoverage_bbox_beyond_180_degrees_of_polar_stereographic_grid.nc"
-        write_polar_stereographic_longitude_grid(self.testresultspath + filename)
 
         def values(bbox: str):
-            # The autoresource configuration also reads files from tests/testresults
             status, data, _ = AdagucTestTools().runADAGUCServer(
-                f"source=TestWCS/{filename}&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=longitude&CRS=EPSG%3A4326"
+                "source=polar_stereographic_longitude/polar_stereographic_longitude.nc&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=longitude&CRS=EPSG%3A4326"
                 f"&FORMAT=NetCDF4&BBOX={bbox}&WIDTH=360&HEIGHT=20",
                 env=self.env,
             )
