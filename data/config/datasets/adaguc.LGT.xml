@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Configuration>
+  <WMS>
+    <Title>KNMI lightning (LGT)</Title>
+    <RootLayer>
+      <Title>KNMI lightning (LGT)</Title>
+    </RootLayer>
+  </WMS>
+
+  <Legend name="lgt_event_type" type="interval">
+    <palette index="0"   red="0"   green="0"   blue="255"/>
+    <palette index="80"  red="0"   green="200" blue="0"/>
+    <palette index="160" red="255" green="160" blue="0"/>
+    <palette index="240" red="255" green="0"   blue="0"/>
+  </Legend>
+
+  <Style name="lgt_event_type">
+    <Legend fixed="true">lgt_event_type</Legend>
+    <RenderMethod>point</RenderMethod>
+    <Min>0</Min>
+    <Max>3</Max>
+    <Point plotstationid="false" pointstyle="disc" discradius="4" textradius="0" dot="false" fontsize="0"/>
+  </Style>
+
+  <Layer type="database">
+    <Name>LGT_event_type</Name>
+    <Title>Lightning discharge event type</Title>
+    <Variable>discharge1.event_type</Variable>
+    <FilePath filter="^LGT_NL25_LAM_05M_.*\.h5$">{ADAGUC_PATH}/data/datasets/test/lgt/</FilePath>
+    <Dimension name="time" units="ISO8601" default="max">time</Dimension>
+    <Styles>lgt_event_type</Styles>
+  </Layer>
+</Configuration>

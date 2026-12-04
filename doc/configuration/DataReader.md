@@ -9,7 +9,7 @@ read as KNMI HDF5, `.nc` files as NetCDF, `.geojson`/`.json` as GeoJSON, `.png` 
 -   `<value>` - The reader: `HDF5`, `GEOJSON`, `PNG` or `CSV`
 -   useendtime - Optional, for `HDF5`. When `true`, the time of a KNMI HDF5 file is its end time
     (`overview:product_datetime_end`) instead of its start time (`overview:product_datetime_start`).
--   mode - Optional, for `HDF5`. With `grid`, KNMI HDF5 lightning (LGT) files are read as grids instead of lightning flashes,
+-   mode - Optional, for `HDF5`. With `grid`, KNMI HDF5 lightning (LGT) files are read as grids instead of lightning events,
     see below.
 
 KNMI HDF5 lightning (LGT) files
@@ -18,16 +18,19 @@ KNMI HDF5 lightning (LGT) files
 KNMI HDF5 lightning files, like `LGT_NL25_LAM_05M_YYYYMMDDHHMM.h5`, contain the discharges of a five minute interval and
 grids with the number of discharges per 1x1 km pixel.
 
-By default these files are read as lightning flashes, point data with one point per flash. The discharges are grouped into
-flashes: a discharge at most 1 second and 10 km from a discharge of a flash belongs to that flash. A flash is placed at the
-middle of its first and last discharge. The variables are:
+By default these files are read as lightning events, point data with one point per event. The discharges are converted to
+events like KNMI's `sesarpcp_lgt.py`: every ground stroke (event type 4) or return stroke (5) is a cloud to ground event and
+every cloud to cloud discharge (13) a cloud to cloud event, at the position of the discharge. An old format cloud to cloud
+discharge, a start (1), continuations (2) and an end (3), is one cloud to cloud event at the middle of its start and end,
+an end without a start a cloud to cloud event at that discharge. Isolated events (0) and unknown event types are skipped.
+The variables are:
 
--   `discharge1.event_type` - 4 (ground flash) when the flash has a ground stroke (4) or return stroke (5), otherwise 0
-    (cloud flash)
--   `discharge1.number_of_discharges` - The number of discharges in the flash
--   `discharge1.time_offset` - The time of the first discharge, in seconds since the start of the interval
--   `discharge1.current`, `discharge1.number_stations`, ... - The values of the first ground stroke of the flash, or else
-    of its first discharge
+-   `discharge1.event_type` - 1 (cloud to cloud) or 2 (cloud to ground)
+-   `discharge1.number_of_discharges` - The number of discharges in the event
+-   `discharge1.time_offset` - The time of the event, in seconds since the start of the interval (for an old format cloud
+    to cloud discharge the middle of its start and end)
+-   `discharge1.current`, `discharge1.number_stations`, ... - The values of the discharge, or for an old format cloud to
+    cloud discharge those of its start
 
 With `mode="grid"` the same files are read as grids:
 

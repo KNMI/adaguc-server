@@ -1,38 +1,39 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <Configuration>
-  <!-- KNMI HDF5 lightning files (LGT_NL25_LAM_05M_YYYYMMDDHHMM.h5): every lightning flash in the five minute interval is
-       drawn as a lightning bolt. The HDF5 reader groups the discharges of the discharge1 group into flashes: a discharge
-       at most 1 second and 10 km from a discharge of a flash belongs to that flash. A flash is drawn at the middle of its
-       first and last discharge.
+  <!-- KNMI HDF5 lightning files (LGT_NL25_LAM_05M_YYYYMMDDHHMM.h5): every lightning event in the five minute interval is
+       drawn as a lightning bolt. The HDF5 reader converts the discharges of the discharge1 group to events like KNMI's
+       sesarpcp_lgt.py: every ground stroke (4) or return stroke (5) is a cloud to ground event, every cloud to cloud
+       discharge (13) a cloud to cloud event. An old format cloud to cloud discharge, a start (1), continuations (2) and an
+       end (3), is one cloud to cloud event at the middle of its start and end, an end without a start a cloud to cloud event at
+       that discharge. Isolated events (0) are skipped.
 
-       discharge1.event_type of a flash is 4 (ground flash) when it has a ground stroke (4) or return stroke (5), the codes
-       of KNMI TR268 (Upgrade and evaluation of a lightning detection system), and 0 (cloud flash) otherwise.
-       discharge1.number_of_discharges is the number of discharges in the flash.
+       discharge1.event_type of an event is 1 (cloud to cloud) or 2 (cloud to ground).
+       discharge1.number_of_discharges is the number of discharges in the event.
 
        The files also have grids with the number of discharges per 1x1 km pixel in the five minutes: image1 all discharges,
        image2 only ground and return strokes (cloud to ground). A layer reads these with <DataReader mode="grid">HDF5</DataReader>. -->
 
   <WMS>
     <Title>LGT_NL25_LAM_05M</Title>
-    <Abstract>Lightning flashes, five minute intervals, from KNMI LGT_NL25_LAM_05M HDF5 files.</Abstract>
+    <Abstract>Lightning events, five minute intervals, from KNMI LGT_NL25_LAM_05M HDF5 files.</Abstract>
     <RootLayer>
       <Title>LGT_NL25_LAM_05M</Title>
       <Abstract></Abstract>
     </RootLayer>
   </WMS>
 
-  <Style name="lightning_event_type" title="Lightning flashes" abstract="Flashes drawn as bolts: ground flashes yellow, cloud flashes blue">
+  <Style name="lightning_event_type" title="Lightning events" abstract="Events drawn as bolts: cloud to ground yellow, cloud to cloud blue">
     <Legend fixed="true">bluewhitered</Legend>
     <RenderMethod>point</RenderMethod>
     <Point pointstyle="symbol" dot="false" textformat=" "/>
-    <SymbolInterval min="0" max="4" file="{ADAGUC_DATASET_DIR}/resources/symbols/lightning/cloud.png"/>
-    <SymbolInterval min="4" max="5" file="{ADAGUC_DATASET_DIR}/resources/symbols/lightning/ground.png"/>
+    <SymbolInterval min="1" max="2" file="{ADAGUC_DATASET_DIR}/resources/symbols/lightning/cloud.png"/>
+    <SymbolInterval min="2" max="3" file="{ADAGUC_DATASET_DIR}/resources/symbols/lightning/ground.png"/>
     <LegendGraphic value="{ADAGUC_DATASET_DIR}/resources/symbols/lightning/legend.png"/>
   </Style>
 
   <Layer type="database">
     <Name>lightning</Name>
-    <Title>Lightning flashes</Title>
+    <Title>Lightning events</Title>
     <Variable>discharge1.event_type</Variable>
     <FilePath filter="^LGT_NL25_LAM_05M_.*\.h5$">{ADAGUC_DATA_DIR}/lgt/</FilePath>
     <Dimension name="time" units="ISO8601" interval="PT5M" default="max">time</Dimension>

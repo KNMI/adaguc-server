@@ -1703,42 +1703,70 @@ int CDFHDF5Reader::LGTFlashReader::readData(CDF::Variable *thisVar, size_t *star
   return CDFCopyData(thisVar->data, thisVar->getType(), const_cast<double *>(flashValues.data()), CDF_DOUBLE, 0, first, length);
 }
 
-// Discharges at most this far apart in time and distance from a discharge of a flash belong to that flash
-static const double LGT_FLASH_MAX_SECONDS = 1.0;
-static const double LGT_FLASH_MAX_KM = 10.0;
+// event_type codes of the discharges in KNMI HDF5 lightning files
+static const int LGT_DISCHARGE_ISOLATED = 0;     // Isolated event, skipped
+static const int LGT_DISCHARGE_CC_START = 1;     // Start of a cloud to cloud discharge (old format)
+static const int LGT_DISCHARGE_CC_CONTINUE = 2;  // Continuation of a cloud to cloud discharge (old format)
+static const int LGT_DISCHARGE_CC_END = 3;       // End of a cloud to cloud discharge (old format)
+static const int LGT_DISCHARGE_CG = 4;           // Cloud to ground stroke
+static const int LGT_DISCHARGE_CG_RETURN = 5;    // Cloud to ground return stroke
+static const int LGT_DISCHARGE_CC = 13;          // Cloud to cloud discharge (new format)
 
-static double greatCircleDistanceKm(double lat1, double lon1, double lat2, double lon2) {
-  const double toRadians = M_PI / 180.0;
-  double dLat = (lat2 - lat1) * toRadians;
-  double dLon = (lon2 - lon1) * toRadians;
-  double a = sin(dLat / 2) * sin(dLat / 2) + cos(lat1 * toRadians) * cos(lat2 * toRadians) * sin(dLon / 2) * sin(dLon / 2);
-  return 2 * 6371.0 * atan2(sqrt(a), sqrt(1 - a));
-}
+// event_type codes of the lightning points
+static const int LGT_EVENT_CC = 1;  // Cloud to cloud
+static const int LGT_EVENT_CG = 2;  // Cloud to ground
+
+struct LGTEvent {
+  int type;              // LGT_EVENT_CC or LGT_EVENT_CG
+  size_t first, last;    // The discharges the event is made of: the same discharge, or the start and end of an old format cloud to cloud discharge
+  size_t numDischarges;  // The number of discharges the event is made of
+};
 
 /**
- * Groups discharges into lightning flashes. A discharge joins the most recently started flash whose last discharge is at most
- * LGT_FLASH_MAX_SECONDS and LGT_FLASH_MAX_KM away, otherwise it starts a new flash. Flashes of different storms can interleave.
- * @return The discharge indices of each flash, in order of their first discharge
+ * Converts discharges to lightning events, like KNMI's sesarpcp_lgt.py: ground strokes and return strokes (4, 5) become cloud
+ * to ground events, new format cloud to cloud discharges (13) become cloud to cloud events. An old format cloud to cloud
+ * discharge, a start (1), continuations (2) and an end (3), becomes one cloud to cloud event. An end without a start becomes a
+ * cloud to cloud event of only that discharge. Isolated events (0) and unknown event types are skipped.
+ * @return The events, in order of their last discharge
  */
-static std::vector<std::vector<size_t>> groupDischargesIntoFlashes(const std::vector<double> &lat, const std::vector<double> &lon, const std::vector<double> &seconds) {
-  std::vector<std::vector<size_t>> flashes;
-  for (size_t discharge = 0; discharge < lat.size(); discharge++) {
-    std::vector<size_t> *joinFlash = nullptr;
-    for (auto flash = flashes.rbegin(); flash != flashes.rend(); ++flash) {
-      size_t previous = flash->back();
-      if (fabs(seconds[discharge] - seconds[previous]) <= LGT_FLASH_MAX_SECONDS &&
-          greatCircleDistanceKm(lat[previous], lon[previous], lat[discharge], lon[discharge]) <= LGT_FLASH_MAX_KM) {
-        joinFlash = &(*flash);
-        break;
+static std::vector<LGTEvent> convertDischargesToEvents(const std::vector<double> &eventType) {
+  std::vector<LGTEvent> events;
+  // Unlike sesarpcp_lgt.py, an end uses up its start: another end without a new start is not paired with the same start again
+  bool hasStart = false;
+  size_t start = 0, numContinuations = 0;
+  for (size_t discharge = 0; discharge < eventType.size(); discharge++) {
+    switch (int(eventType[discharge])) {
+    case LGT_DISCHARGE_ISOLATED:
+      break;
+    case LGT_DISCHARGE_CC_START:
+      hasStart = true;
+      start = discharge;
+      numContinuations = 0;
+      break;
+    case LGT_DISCHARGE_CC_CONTINUE:
+      numContinuations++;
+      break;
+    case LGT_DISCHARGE_CC_END:
+      if (hasStart) {
+        events.push_back({LGT_EVENT_CC, start, discharge, numContinuations + 2});
+      } else {
+        events.push_back({LGT_EVENT_CC, discharge, discharge, 1});
       }
-    }
-    if (joinFlash != nullptr) {
-      joinFlash->push_back(discharge);
-    } else {
-      flashes.push_back({discharge});
+      hasStart = false;
+      numContinuations = 0;
+      break;
+    case LGT_DISCHARGE_CG:
+    case LGT_DISCHARGE_CG_RETURN:
+      events.push_back({LGT_EVENT_CG, discharge, discharge, 1});
+      break;
+    case LGT_DISCHARGE_CC:
+      events.push_back({LGT_EVENT_CC, discharge, discharge, 1});
+      break;
+    default:
+      CDBWarning("Skipping discharge %zu with unknown event_type %g", discharge, eventType[discharge]);
     }
   }
-  return flashes;
+  return events;
 }
 
 static int readAsDoubles(CDF::Variable *var, std::vector<double> &values) {
@@ -1754,11 +1782,10 @@ static int readAsDoubles(CDF::Variable *var, std::vector<double> &values) {
 /**
  * KNMI HDF5 lightning (LGT) files have a discharge1 group with one entry per discharge (latitude, longitude, current,
  * event_type, time_offset, ...). This converts that group to ADAGUC point data (featureType=point) with one point per
- * lightning flash: the discharges are grouped into flashes by time and distance (see groupDischargesIntoFlashes). A flash is
- * placed at the middle of its first and last discharge. Its event_type is 4 (ground) when it has a ground stroke (4) or
- * return stroke (5), otherwise 0 (cloud). time_offset is that of its first discharge, the other variables are those of its
- * first ground stroke, or else its first discharge. The new variable discharge1.number_of_discharges has the number of
- * discharges in the flash.
+ * lightning event, like KNMI's sesarpcp_lgt.py (see convertDischargesToEvents). The event_type of an event is 1 (cloud to
+ * cloud) or 2 (cloud to ground). An event is placed at the middle of its first and last discharge, and its time_offset is the
+ * middle of theirs: for all but old format cloud to cloud discharges these are the same discharge. The other variables are
+ * those of its first discharge. The new variable discharge1.number_of_discharges has the number of discharges in the event.
  *
  * latitude/longitude become lat/lon, the discharge dimension becomes the station dimension and each discharge variable gets
  * a time dimension so it can be served as a point layer. All other variables, including the image grids, are skipped: a
@@ -1817,7 +1844,7 @@ int CDFHDF5Reader::convertKNMIHDF5LGTToCF(const std::string &isoTime) {
     }
   }
   CDF::Variable *numberOfDischargesVar = cdfObject->addVariable(new CDF::Variable(groupPrefix + "number_of_discharges", CDF_INT, {dischargeDim}, false));
-  numberOfDischargesVar->setAttributeText("long_name", "Number of discharges in the flash");
+  numberOfDischargesVar->setAttributeText("long_name", "Number of discharges in the lightning event");
 
   if (convertKNMIHDF5LGTDischargesToFlashes(groupPrefix, numberOfDischarges != 0, latVar, lonVar, dischargeVariables, numberOfDischargesVar) != 0) {
     return 1;
@@ -1835,9 +1862,9 @@ int CDFHDF5Reader::convertKNMIHDF5LGTToCF(const std::string &isoTime) {
 }
 
 /**
- * Replaces the discharges by lightning flashes, see convertKNMIHDF5LGTToCF. The lat, lon and discharge variables, and
- * numberOfDischargesVar, are read from memory afterwards and the discharge dimension gets the number of flashes as length.
- * @param hasDischarges false for a file without discharges: it has no flashes
+ * Replaces the discharges by lightning events, see convertKNMIHDF5LGTToCF. The lat, lon and discharge variables, and
+ * numberOfDischargesVar, are read from memory afterwards and the discharge dimension gets the number of events as length.
+ * @param hasDischarges false for a file without discharges: it has no events
  */
 int CDFHDF5Reader::convertKNMIHDF5LGTDischargesToFlashes(const std::string &groupPrefix, bool hasDischarges, CDF::Variable *latVar, CDF::Variable *lonVar,
                                                           const std::vector<CDF::Variable *> &dischargeVariables, CDF::Variable *numberOfDischargesVar) {
@@ -1845,7 +1872,7 @@ int CDFHDF5Reader::convertKNMIHDF5LGTDischargesToFlashes(const std::string &grou
   CDF::Variable *timeOffsetVar = cdfObject->getVariableNE((groupPrefix + "time_offset").c_str());
   if (std::find(dischargeVariables.begin(), dischargeVariables.end(), eventTypeVar) == dischargeVariables.end() ||
       std::find(dischargeVariables.begin(), dischargeVariables.end(), timeOffsetVar) == dischargeVariables.end()) {
-    CDBError("Expected %sevent_type and %stime_offset to group the discharges into flashes", groupPrefix.c_str(), groupPrefix.c_str());
+    CDBError("Expected %sevent_type and %stime_offset to convert the discharges to lightning events", groupPrefix.c_str(), groupPrefix.c_str());
     return 1;
   }
 
@@ -1864,53 +1891,37 @@ int CDFHDF5Reader::convertKNMIHDF5LGTDischargesToFlashes(const std::string &grou
   const std::vector<double> &eventType = dischargeValues[eventTypeVar];
   const std::vector<double> &seconds = dischargeValues[timeOffsetVar];
 
-  const int GROUND_STROKE = 4, RETURN_STROKE = 5, CLOUD = 0;
-  auto flashes = groupDischargesIntoFlashes(lat, lon, seconds);
+  auto events = convertDischargesToEvents(eventType);
 
   lgtFlashReader = std::make_unique<LGTFlashReader>();
-  auto &flashValues = lgtFlashReader->values;
-  // Every variable gets a (possibly empty) list of flash values
-  for (auto *var: dischargeVariables) flashValues[var];
-  flashValues[latVar];
-  flashValues[lonVar];
-  flashValues[numberOfDischargesVar];
-  for (const auto &flash: flashes) {
-    size_t first = flash.front();
-    size_t last = flash.back();
-    // The discharge whose values represent the flash: its first ground stroke, or else its first return stroke or discharge
-    size_t representative = first;
-    for (auto preferredType: {RETURN_STROKE, GROUND_STROKE}) {
-      for (size_t discharge: flash) {
-        if (int(eventType[discharge]) == preferredType) {
-          representative = discharge;
-          break;
-        }
-      }
-    }
-    // The representative is a ground or return stroke when the flash has one
-    int representativeType = int(eventType[representative]);
-    int type = representativeType == GROUND_STROKE || representativeType == RETURN_STROKE ? GROUND_STROKE : CLOUD;
-
-    flashValues[latVar].push_back((lat[first] + lat[last]) / 2);
-    flashValues[lonVar].push_back((lon[first] + lon[last]) / 2);
+  auto &eventValues = lgtFlashReader->values;
+  // Every variable gets a (possibly empty) list of event values
+  for (auto *var: dischargeVariables) eventValues[var];
+  eventValues[latVar];
+  eventValues[lonVar];
+  eventValues[numberOfDischargesVar];
+  for (const auto &event: events) {
+    // Position and time are the middle of the first and last discharge, the other variables are those of the first discharge
+    eventValues[latVar].push_back((lat[event.first] + lat[event.last]) / 2);
+    eventValues[lonVar].push_back((lon[event.first] + lon[event.last]) / 2);
     for (auto *var: dischargeVariables) {
-      double value = dischargeValues[var][representative];
-      if (var == eventTypeVar) value = type;
-      if (var == timeOffsetVar) value = seconds[first];
-      flashValues[var].push_back(value);
+      double value = dischargeValues[var][event.first];
+      if (var == eventTypeVar) value = event.type;
+      if (var == timeOffsetVar) value = (seconds[event.first] + seconds[event.last]) / 2;
+      eventValues[var].push_back(value);
     }
-    flashValues[numberOfDischargesVar].push_back(flash.size());
+    eventValues[numberOfDischargesVar].push_back(event.numDischarges);
   }
 
   CDF::Dimension *dischargeDim = latVar->dimensionlinks[0];
-  dischargeDim->setSize(flashes.size());
+  dischargeDim->setSize(events.size());
   CDF::Variable *dischargeDimVar = cdfObject->getVariableNE(dischargeDim->name.c_str());
   if (dischargeDimVar != NULL) {
-    dischargeDimVar->allocateData(flashes.size());
-    for (size_t j = 0; j < flashes.size(); j++) ((double *)dischargeDimVar->data)[j] = j;
+    dischargeDimVar->allocateData(events.size());
+    for (size_t j = 0; j < events.size(); j++) ((double *)dischargeDimVar->data)[j] = j;
   }
 
-  for (auto &[constVar, values]: flashValues) {
+  for (auto &[constVar, values]: eventValues) {
     CDF::Variable *var = const_cast<CDF::Variable *>(constVar);
     var->freeData();
     var->setCDFReaderPointer(NULL);
