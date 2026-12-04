@@ -82,8 +82,8 @@ The following examples test the `/collections`, `/instances`, `/position` and th
 - https://yourhostname/edr/collections/edr.mycollection
 - https://yourhostname/edr/collections/edr.mycollection/instances
 - https://yourhostname/edr/collections/edr.mycollection/instances/201712150900
-- https://yourhostname/edr/collections/edr.mycollection/instances/201712150900/position?coords=POINT(4.782%2052.128)&datetime=2017-12-15T09:00Z/2017-12-17T09:00Z&parameter-name=air_temperature__at_2m&crs=EPSG:4326&f=CoverageJSON
-- https://yourhostname/edr/collections/edr.mycollection/instances/201712150900/cube?bbox=5,52,7,54&datetime=2017-12-15T09:00Z/2017-12-17T09:00Z&parameter-name=air_temperature__at_2m&crs=EPSG:4326&f=CoverageJSON
+- https://yourhostname/edr/collections/edr.mycollection/instances/201712150900/position?coords=POINT(4.782%2052.128)&datetime=2017-12-15T09:00Z/2017-12-17T09:00Z&parameter-name=my_temperature&crs=EPSG:4326&f=CoverageJSON
+- https://yourhostname/edr/collections/edr.mycollection/instances/201712150900/cube?bbox=5,52,7,54&datetime=2017-12-15T09:00Z/2017-12-17T09:00Z&parameter-name=my_temperature&crs=EPSG:4326&f=CoverageJSON
 
 
 You can also try pasting your EDR endpoint https://yourhostname/edr/collections in https://labs.metoffice.gov.uk/edr/static/html/query.html.
@@ -93,24 +93,188 @@ See:
 
 ![](2023-11-23-AdagucServer_EDR_In_MetOffice_EDR_Viewer.png)
 
+## Resolution of cube queries
+
+The `bbox` of a cube query is `minx,miny,maxx,maxy` in the coordinates of the `crs` parameter: longitude first, then
+latitude, also with `crs=EPSG:4326`.
+
+In EPSG:4326 the bbox can reach beyond 180 degrees east or west: the world repeats there. `bbox=170,-10,190,10` is a
+cube across the date line, and `bbox=0,-90,360,90` is the whole world with longitudes from 0 to 360, as many global
+models store them. The x values of the response are the longitudes of the bbox, so they are above 180 there. This
+works for every source grid, whatever its projection or its own range of longitudes.
+
+A cube query accepts two kinds of resolution parameters, both for EPSG:4326 and for `crs=native`. They cannot be
+combined:
+
+- **`resolution-x` and `resolution-y` (EDR):** the number of positions in x and y, as defined by
+  [OGC API EDR 1.2](https://docs.ogc.org/is/19-086r9/19-086r9.html#req_edr_resolution-x-response). In
+  EPSG:4326 they set the width and height of the grid, and they must be given together. The positions are the cell
+  centres of that grid, so they lie half a cell inside the bbox, not on its edges. `0`, or leaving them out, gives
+  the default resolution, see below. With `crs=native` they give every n-th cell of the native grid, see below. The
+  largest value is 20000.
+- **`resolution_x` and `resolution_y` (ADAGUC extension, not part of EDR):** the cell size in the units of the `crs`:
+  degrees for EPSG:4326, and native units (like metres or rotated degrees) for `crs=native`, see below. They must be
+  larger than 0, and in EPSG:4326 they must be given together. In EPSG:4326 the bbox is divided into a whole number
+  of cells: its size divided by the cell size, rounded to the nearest whole number. So the cells can be a little
+  larger or smaller than asked for. A cell size larger than the bbox gives one cell. Note the underscore: these are
+  not the same as the EDR parameters with a hyphen.
+
+An invalid value, like a negative number or a number above 20000, returns HTTP 400.
+
+```text
+/edr/collections/edr.mycollection/cube?bbox=5,52,7,54&parameter-name=my_temperature&resolution-x=20&resolution-y=20
+/edr/collections/edr.mycollection/cube?bbox=5,52,7,54&parameter-name=my_temperature&resolution_x=0.1&resolution_y=0.1
+```
+
+### Default resolution
+
+Without resolution parameters, or with `resolution-x=0&resolution-y=0`, the grid depends on the `crs`:
+
+- **`crs=native`:** every cell of the native grid that intersects the bbox. This is the resolution the data is stored
+  in.
+- **EPSG:4326 (also without `crs`):** a regular longitude/latitude grid that covers the bbox, filled with nearest
+  neighbour. The cell size is the longitude/latitude extent of the whole source grid, divided by its number of cells
+  in x and in y. The number of cells is then rounded to fit the bbox, so the cell size can differ a little between
+  requests.
+  - For data on a regular longitude/latitude grid this is the cell size of the data. The cells are aligned to the
+    bbox, not to the cells of the data.
+  - For a rotated pole or projected grid it is a different grid than the data is stored in. For example, a rotated
+    pole grid of 0.11 rotated degrees over the Netherlands gives cells of about 0.19 degrees longitude by 0.11 degrees
+    latitude. Some source cells are then used twice and others are left out. Use `crs=native` to get the cells of the
+    data.
+
+The figures below show a source grid that is turned against longitude/latitude, as a rotated pole or projected grid
+is. They are schematic, but the cells are calculated with the rules of adaguc-server. The source grid has 20 x 14
+cells of 0.1 native units. The numbers on the axes are the values of the bbox: left and right on the x axis, bottom
+and top on the y axis.
+
+The examples of the figures are tested on a real rotated pole grid of this size, in which every cell holds its own
+cell number, so a returned value tells which source cell it came from:
+
+- [test_ogc_api_edr_cube_resolution.py](../../python/python_fastapi_server/test_ogc_api_edr_cube_resolution.py) does
+  the requests of the figures through EDR, on the dataset `adaguc.tests.cube_resolution`. Its data is made with
+  [create_cube_resolution.py](../../data/datasets/cube_resolution/create_cube_resolution.py).
+- [testnetcdfdatawriter.cpp](../../adagucserverEC/testnetcdfdatawriter.cpp) tests the same grids and values in the
+  WCS writer of adaguc-server, which EDR cube uses.
+
+The requests with `crs=native` and with resolution parameters return the positions of the figures. Only the default
+EPSG:4326 grid differs, 7 x 8 cells instead of 10 x 6, because that grid is not turned 15 degrees against
+longitude/latitude.
+
+![EDR cube in EPSG:4326: a regular longitude/latitude grid over the bbox, on top of the turned source grid](edr_cube_epsg4326.svg)
+
+*EPSG:4326: the bbox is divided into a regular longitude/latitude grid. Every response cell gets the value of the
+source cell that its centre lies in (nearest neighbour, the values are not interpolated). The positions are not the
+cell centres of the source grid, and some source cells are not used. A position within about 1 percent of a cell
+from a cell edge can get the value of the cell on the other side of that edge.*
+
+![EDR cube with crs=native: the cells of the source grid that intersect the bbox](edr_cube_native.svg)
+
+*`crs=native`: the bbox is in native coordinates. Every source cell that intersects it is returned, at its own centre.*
+
+### With `resolution-x` and `resolution-y`
+
+![EDR cube with resolution-x and resolution-y, in EPSG:4326 and with crs=native](edr_cube_resolution.svg)
+
+*Left, EPSG:4326, `bbox=4.4,51.6,5.6,52.4`: `resolution-x=6&resolution-y=4` gives a grid of 6 x 4 cells over the
+bbox. The bbox is 1.2 degrees wide, so the cells are 1.2 / 6 = 0.2 degrees. The positions are the centres of those
+cells, half a cell inside the bbox. Most source cells are not used. Middle, `crs=native`,
+`bbox=-0.77,-0.47,0.77,0.47`: the bbox touches 16 x 10 native cells of 0.1, from -0.8 to 0.8 in x. The same
+`resolution-x=6&resolution-y=4` gives every 3rd cell in x (16 / 6 = 2.7, rounded up) and in y (10 / 4 = 2.5, rounded
+up), the middle cell of each block of 3 x 3 cells. That is 5 x 3 positions, not 6 x 4: every 2nd cell would give
+8 x 5 positions, more than asked for. Right, coarser: `resolution-x=3&resolution-y=2` gives every 6th cell in x
+(16 / 3 = 5.3, rounded up) and every 5th in y (10 / 2), so 3 x 2 positions.*
+
+### With `resolution_x` and `resolution_y` (cell size)
+
+![EDR cube with resolution_x and resolution_y, the cell size, in EPSG:4326 and with crs=native](edr_cube_cellsize.svg)
+
+*Left, EPSG:4326, `bbox=4.4,51.6,5.6,52.4`: `resolution_x=0.25&resolution_y=0.25` gives 5 x 3 cells (1.2 / 0.25 =
+4.8 and 0.8 / 0.25 = 3.2, rounded to the nearest whole number). The cells are 0.24 x 0.267 degrees, so that they fit
+the bbox. Middle, `crs=native`, `bbox=-0.77,-0.47,0.77,0.47`: `resolution_x=0.32&resolution_y=0.2` on native cells
+of 0.1 gives blocks of 3 x 2 cells (0.32 / 0.1 = 3.2, rounded to 3, and 0.2 / 0.1 = 2) and the middle cell of each
+block, so 5 x 5 positions on 16 x 10 cells. A block of an even number of cells, here 2 in y, lies half a cell lower,
+so that its centre is still the centre of a native cell. Right, coarser: `resolution_x=0.5&resolution_y=0.4` gives
+blocks of 5 x 4 cells, so 3 x 3 positions. The bbox does not change the size of the blocks, only how many fit.*
+
+### Example with a real grid
+
+These are responses of adaguc-server for a rotated pole grid over the Netherlands of 26 x 28 cells of 0.11 rotated
+degrees: the test dataset `adaguc.tests.rotatedpole_edr`, with the file `data/datasets/test_rotated_pole_RACMO.nc`.
+The bbox `4,51,7,53` in longitude/latitude covers about the same area as the bbox `-0.9,-1.75,0.95,0.25` in the
+rotated coordinates of the grid. Each request starts with:
+
+```text
+/edr/collections/adaguc.tests.rotatedpole_edr.rotatedpole/cube?parameter-name=pr_adjust
+```
+
+| Rest of the request | Positions (x by y) | Distance between positions | First x values |
+|---|---|---|---|
+| `&bbox=4,51,7,53` | 16 x 18 | 0.1875 x 0.1111 degrees | 4.09375, 4.28125, 4.46875 |
+| `&bbox=4,51,7,53&resolution-x=6&resolution-y=4` | 6 x 4 | 0.5 x 0.5 degrees | 4.25, 4.75, 5.25 |
+| `&bbox=4,51,7,53&resolution_x=0.5&resolution_y=0.5` | 6 x 4 | 0.5 x 0.5 degrees | 4.25, 4.75, 5.25 |
+| `&crs=native&bbox=-0.9,-1.75,0.95,0.25` | 18 x 19 | 0.11 x 0.11 rotated degrees: every cell | -0.87, -0.76, -0.65 |
+| `&crs=native&bbox=-0.9,-1.75,0.95,0.25&resolution-x=6&resolution-y=4` | 6 x 4 | 0.33 x 0.55: every 3rd cell in x, every 5th in y | -0.76, -0.43, -0.1 |
+| `&crs=native&bbox=-0.9,-1.75,0.95,0.25&resolution-x=9&resolution-y=9` | 9 x 6 | 0.22 x 0.33: every 2nd cell in x, every 3rd in y | -0.87, -0.65, -0.43 |
+| `&crs=native&bbox=-0.9,-1.75,0.95,0.25&resolution_x=0.33&resolution_y=0.33` | 6 x 6 | 0.33 x 0.33: every 3rd cell | -0.76, -0.43, -0.1 |
+
+- **EPSG:4326, first three rows:** the positions are longitudes and latitudes, half a cell inside the bbox: 4.25 is
+  half of 0.5 degrees from 4. They are not cell centres of the rotated grid.
+- **`crs=native`, last four rows:** the bbox holds 18 x 19 native cells, and every x value is the centre of a native
+  cell (-0.87, -0.76, -0.65 and so on).
+- **`resolution-x=9&resolution-y=9`:** in x, 18 cells / 9 gives every 2nd cell and 9 positions. In y, 19 cells / 9
+  is 2.1, rounded up to every 3rd cell, which gives 6 positions instead of 9.
+
+### Differences from OGC API EDR
+
+`resolution-x` and `resolution-y` follow these requirements of [OGC API EDR 1.2](https://docs.ogc.org/is/19-086r9/19-086r9.html), with the differences below:
+
+- `resolution-x`: [A.60, definition](https://docs.ogc.org/is/19-086r9/19-086r9.html#req_edr_resolution-x-definition) and
+  [A.61, response](https://docs.ogc.org/is/19-086r9/19-086r9.html#req_edr_resolution-x-response)
+- `resolution-y`: [A.63, definition](https://docs.ogc.org/is/19-086r9/19-086r9.html#req_edr_resolution-y-definition) and
+  [A.64, response](https://docs.ogc.org/is/19-086r9/19-086r9.html#req_edr_resolution-y-response)
+
+The response requirements say what the server returns: the number of positions, what `0` means, and HTTP 400 for an
+invalid value.
+
+- **`0` in EPSG:4326:** EDR says that `0` returns all available data at the stored resolution. ADAGUC does that with
+  `crs=native`. In EPSG:4326, `0` gives the default grid described above, which is resampled when the data is not on a
+  longitude/latitude grid.
+- **Positions and the bbox:** EDR counts the positions between and including the minimum and maximum coordinates.
+  ADAGUC returns cell centres: half a cell inside the bbox in EPSG:4326, and the centres of native cells with
+  `crs=native`.
+- **Number of positions with `crs=native`:** EDR expects exactly the requested number of positions
+  ([abstract test B.96](https://docs.ogc.org/is/19-086r9/19-086r9.html#ats_core_rc-resolution-x-response-cube)). ADAGUC returns
+  every n-th native cell, so at most that number. For example, `resolution-x=10` on a grid of 26 cells gives 9
+  positions (every 3rd cell). In EPSG:4326 the number is exact.
+- **Given together in EPSG:4326:** EDR defines `resolution-x` and `resolution-y` separately. In EPSG:4326 ADAGUC needs
+  both; one of them alone returns HTTP 400. With `crs=native` one of them alone is accepted.
+- **Positions or intervals:** EDR calls `resolution-x` a number of positions and `resolution-y` a number of
+  intervals. ADAGUC treats both as a number of positions.
+- **`resolution-z`** ([A.65](https://docs.ogc.org/is/19-086r9/19-086r9.html#req_edr_resolution-z-definition) and
+  [A.66](https://docs.ogc.org/is/19-086r9/19-086r9.html#req_edr_resolution-z-response)): not supported. It has no effect on the response.
+
 ## Cube queries on the native grid (`crs=native`)
 
 By default `/cube` resamples the data to a regular EPSG:4326 grid with nearest neighbour. The values are real values,
 but they are not at the cell centres of the source grid. For a rotated pole or projected grid, some source cells can
-also be left out. With `crs=native` the cube returns the cells of the source grid itself, without resampling:
+also be left out. The figures under [Default resolution](#default-resolution) show the difference. With `crs=native`
+the cube returns the cells of the source grid itself, without resampling:
 
 ```text
 /edr/collections/edr.mycollection/instances/201712150900/cube?bbox=100000,400000,250000,550000&datetime=2017-12-15T09:00Z&parameter-name=my_temperature&crs=native
 ```
 
-- **Availability:** a collection offers `native` only when all its EDR parameters share one grid, and that grid is
-  not EPSG:4326. It is then listed in the `crs` list of the collection, and in the `crs_details` of the cube query
-  with the WKT of the grid.
+- **Availability:** a collection offers `native` only when all its EDR parameters share one projection, and that
+  projection is not EPSG:4326. Their grids can differ in extent or cell size. It is then listed in the `crs` list of
+  the collection, and in the `crs_details` of the cube query with the WKT of the projection.
 - **bbox:** the values are in the coordinates of the native grid, not in longitude/latitude. In this example these
   are metres in the Dutch RD grid (EPSG:28992). For a rotated pole grid they are rotated degrees. Every cell that
   intersects the bbox is returned. To choose a bbox without converting coordinates, use the extent of the native grid
   in its `crs_details` entry (see below). To convert longitude/latitude yourself, use the WKT, for example with pyproj.
-- **Native extent:** the `native` entry in `crs_details` also gives the extent of the grid in native coordinates:
+- **Native extent (ADAGUC extension):** the `native` entry in `crs_details` also gives the extent of the grid in
+  native coordinates. EDR only defines `crs` and `wkt` in `crs_details`; these members are added by ADAGUC, so generic
+  EDR clients do not use them:
   - `bbox`: `minx, miny, maxx, maxy` of the outer cell edges. Requesting this bbox returns the whole grid. When the
     parameters have different grids in the same projection, the bbox covers all of them.
   - `cellsize`: the cell size in x and y, and `size`: the number of cells in x and y. These are only given when all
@@ -133,9 +297,28 @@ also be left out. With `crs=native` the cube returns the cells of the source gri
   EPSG id of the grid when there is one. CoverageJSON has no way to give a CRS as WKT, so a grid without an EPSG id,
   like a rotated pole grid, has only a `type` and no `id`. Its WKT is in the `native` entry of `crs_details`, given as
   a CF rotated pole.
-- **Errors (HTTP 400):** `crs=native` cannot be combined with `resolution_x`/`resolution_y`, because it returns the
-  cells of the native grid. A bbox outside the grid and a collection without `native` also return 400.
-  `/position` and `/trajectory` refuse `crs=native`, because their coordinates are longitude/latitude.
+- **Fewer cells:** with `resolution-x`/`resolution-y` (the number of positions) the cube returns every n-th cell of
+  the native grid, for at most that many positions. The values stay cells of the native grid, without interpolation:
+  the middle cell of each block of n cells. So the positions are not exactly at the bbox edges, as EDR describes for
+  interpolated data. `0`, or at least as many positions as there are cells, gives every cell.
+  With `resolution_x`/`resolution_y` (the cell size in native units) the cell size is rounded to a whole number of
+  native cells, and the cube returns every n-th cell in the same way. For example, `resolution_x=0.33` on a grid of
+  0.11 rotated degrees gives every 3rd cell. A cell size larger than the bbox gives one cell.
+  Both kinds can also be given for one axis only; the other axis then keeps every cell.
+- **Step size:** which n you get follows from the resolution and the native cell size, and for
+  `resolution-x`/`resolution-y` also from the bbox. The native cell size is the `cellsize` of the `native` entry in
+  `crs_details`.
+  - `resolution-x`/`resolution-y` (number of positions): n is the number of cells in the bbox divided by the number
+    of positions, rounded up. The number of cells in the bbox is its width divided by the native cell size. So the
+    same `resolution-x` gives a larger step for a wider bbox.
+  - `resolution_x`/`resolution_y` (cell size): n is the cell size divided by the native cell size, rounded to the
+    nearest whole number. The bbox does not change the step.
+
+  For example, a bbox from -10 to 30 degrees on a grid with cells of 4 degrees holds 10 cells. Every 2nd cell is
+  `resolution-x=5` (10 / 5 = 2) or `resolution_x=8` (8 / 4 = 2). Both give 5 positions. `resolution_x=4` is the cell
+  size of the data and gives every cell.
+- **Errors (HTTP 400):** a bbox outside the grid and a collection without `native` return 400. `/position` and
+  `/trajectory` refuse `crs=native`, because their coordinates are longitude/latitude.
 
 Without `crs`, or with any spelling of EPSG:4326 (`EPSG:4326`, `CRS84`, `OGC:CRS84` or their URIs), the cube returns
 EPSG:4326 as before. Other values return HTTP 400.
@@ -211,8 +394,8 @@ including rotated-pole grids. Each axis needs at least two cells; spatial
 dimensions must be the final two variable dimensions. Layers requiring multiple
 source variables or `orgname` renaming are unsupported.
 
-Only `EPSG:4326` and CoverageJSON are supported. `resolution_x` and `resolution_y`
-are rejected; rendering stride is ignored. Vertical coordinates must be finite
+Only `EPSG:4326` and CoverageJSON are supported. `resolution_x`, `resolution_y`,
+`resolution-x` and `resolution-y` are rejected; rendering stride is ignored. Vertical coordinates must be finite
 numbers. Failed trajectory data calls return HTTP 400.
 
 The current fixed limits are:
