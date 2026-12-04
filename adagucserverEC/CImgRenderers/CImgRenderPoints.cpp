@@ -23,6 +23,7 @@
  *
  ******************************************************************************/
 
+#include <algorithm>
 #include <unordered_set>
 #include <unordered_map>
 #include "CImgRenderPoints.h"
@@ -263,12 +264,13 @@ void drawVolumeForPoint(CDrawImage *drawImage, CColor drawPointFillColor, int x,
   int gvol = drawPointFillColor.g;
   int bvol = drawPointFillColor.b;
 
-  // TODO: do not draw if volume pixel is invisible
   int idx = 0;
-  drawImage->setPixelTrueColor(x, y, 0, 0, 0, 255);
   for (int y1 = -radius; y1 <= radius; y1++) {
     for (int x1 = -radius; x1 <= radius; x1++) {
-      drawImage->setPixelTrueColor(x + x1, y + y1, rvol, gvol, bvol, alphaVec[idx++]);
+      int alpha = alphaVec[idx++];
+      // Skip invisible pixels. Cap the alpha, as it is passed as unsigned char and would wrap around for large radii.
+      if (alpha <= 0) continue;
+      drawImage->setPixelTrueColor(x + x1, y + y1, rvol, gvol, bvol, std::min(alpha, 255));
     }
   }
 }
