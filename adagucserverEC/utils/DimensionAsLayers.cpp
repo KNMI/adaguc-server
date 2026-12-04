@@ -10,6 +10,7 @@
 #include "LayerUtils.h"
 #include "LayerMetadataStore.h"
 #include "XMLGenUtils.h"
+#include "DimensionKind.h"
 
 /** Distinct dimension values per FilePath, filter and dimension, to query them only once */
 typedef std::map<std::string, std::vector<std::string>> DimensionValuesCache;
@@ -59,7 +60,7 @@ static std::vector<std::string> queryDimensionValues(CServerParams *srvParam, co
     return values;
   }
 
-  bool isTimeDim = isATimeDimension(const_cast<CServerConfig::XMLE_Dimension *>(&dim));
+  bool isTimeDim = getDimKind(dim) != DimKind::Normal;
   CDBStore::Store *store = isTimeDim ? dbAdapter->getUniqueValuesOrderedByValue(dimName.c_str(), 0, true, tableName.c_str())
                                      : dbAdapter->getUniqueValuesOrderedByIndex(dimName.c_str(), 0, true, tableName.c_str());
   if (store == nullptr) {
