@@ -45,6 +45,8 @@ static const bool CREQUEST_DEBUG = false;
 #include <unistd.h>
 #include "Definitions.h"
 #include "utils/LayerUtils.h"
+#include "utils/DimensionAsLayers.h"
+#include "utils/LayerMetadataStore.h"
 #include <json_adaguc.h>
 #include "utils/LayerMetadataToJson.h"
 #include "utils/CRequestUtils.h"
@@ -60,12 +62,15 @@ static const bool CREQUEST_DEBUG = false;
 #include "CStopWatch.h"
 #include "CTime.h"
 #include "CCDFStore.h"
+#include "utils/DimensionKind.h"
 #include "CGridFileDataWriter.h"
 
 int CRequest::CGI = 0;
 
 // Entry point for all runs
 int CRequest::runRequest() {
+  // Layers with a Dimension configured as aslayers are split into one layer per dimension value
+  expandDimensionsAsLayers(srvParam);
   int status = process_querystring();
   CDFObjectStore::getCDFObjectStore()->clear();
   CConvertGeoJSON::clearFeatureStore();
@@ -433,7 +438,7 @@ static void normalizeAndValidateTimeDims(CDataSource *dataSource) {
   }
 
   for (auto &dim: dataSource->requiredDims) {
-    if (dim.name == "time" || dim.name.ends_with("reference_time")) {
+    if (getDimKindForServiceName(dim.name) != DimKind::Normal) {
       dim.isATimeDimension = true;
       // Database timestamps may use a space and omit the trailing Z.
       if (dim.value.length() > 12) {
@@ -984,6 +989,7 @@ int CRequest::process_querystring() {
           dErrorOccured = 1;
         }
         dFound_Width = 1;
+        srvParam->dFound_WidthOrHeight = true;
       }
       // Height Parameters
       if (uriKeyUpperCase == "HEIGHT") {
@@ -994,6 +1000,7 @@ int CRequest::process_querystring() {
         }
 
         dFound_Height = 1;
+        srvParam->dFound_WidthOrHeight = true;
       }
       // RESX Parameters
       if (uriKeyUpperCase == "RESX") {
@@ -1998,6 +2005,21 @@ int CRequest::updatedb(std::string tailPath, std::string layerPathToScan, int sc
     // We need to populate the metadata to be able to use EDR with live update datasets
     if (dataSources[j]->dLayerType == CConfigReaderLayerTypeLiveUpdate) {
       status = CDBFileScanner::updatedb(dataSources[j], tailPath, layerPathToScan, scanFlags);
+    }
+  }
+
+  // Layers with a Dimension configured as aslayers are advertised as one layer per dimension value: store the metadata of those layers.
+  if ((scanFlags & CDBFILESCANNER_UPDATEDB) && !srvParam->datasetLocation.empty()) {
+    for (auto *dataSource: dataSources) {
+      if (!layerHasDimensionAsLayers(*dataSource->cfgLayer)) continue;
+      for (auto &generatedLayer: makeLayersForDimensionValues(srvParam, *dataSource->cfgLayer)) {
+        if (generatedLayer.attr.hidden == "true") continue;
+        CDataSource generatedDataSource;
+        if (generatedDataSource.setCFGLayer(srvParam, &generatedLayer, -1) != 0 || updateMetaDataTable(&generatedDataSource) != 0) {
+          CDBError("Unable to update the metadata for layer %s", makeUniqueLayerName(&generatedLayer).c_str());
+          errorHasOccured++;
+        }
+      }
     }
   }
   if (errorHasOccured) {

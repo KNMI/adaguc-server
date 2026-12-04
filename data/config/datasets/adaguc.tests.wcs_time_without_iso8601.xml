@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Configuration>
+  <!-- The same data with a time dimension with and without ISO8601 units, see test_WCSDescribeCoverage_time_without_iso8601 in TestWCS.py -->
+  <Layer type="database">
+    <Name>time_iso8601</Name>
+    <FilePath filter="">{ADAGUC_PATH}/data/datasets/netcdf_5dims/netcdf_5dims_seq2/nc_5D_20170101001500-20170101002500.nc</FilePath>
+    <Variable>data</Variable>
+    <Dimension name="time" units="ISO8601">time</Dimension>
+    <Dimension name="member">member</Dimension>
+    <Dimension name="height">height</Dimension>
+  </Layer>
+
+  <Layer type="database">
+    <Name>time_without_iso8601</Name>
+    <FilePath filter="">{ADAGUC_PATH}/data/datasets/netcdf_5dims/netcdf_5dims_seq2/nc_5D_20170101001500-20170101002500.nc</FilePath>
+    <Variable>data</Variable>
+    <Dimension name="time" units="seconds since 1970-01-01 00:00:00">time</Dimension>
+    <Dimension name="member">member</Dimension>
+    <Dimension name="height">height</Dimension>
+  </Layer>
+</Configuration>

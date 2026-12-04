@@ -5,6 +5,7 @@ import pytest
 from adaguc.AdagucTestTools import AdagucTestTools
 from PIL import Image
 from conftest import (
+    make_adaguc_autoresource_env,
     make_adaguc_env,
     run_adaguc_and_compare_image,
     update_db,
@@ -185,3 +186,30 @@ class TestGenericImageWarper:
         empty_rows = np.flatnonzero((alpha == 0).all(axis=1)).tolist()
         empty_columns = np.flatnonzero((alpha == 0).all(axis=0)).tolist()
         assert (alpha == 255).all(), f"{(alpha == 0).sum()} transparent pixels, empty rows {empty_rows}, empty columns {empty_columns}"
+
+    @pytest.mark.parametrize(
+        ("crs", "bbox", "height"),
+        [
+            # WMS 1.3.0: latitude first in EPSG:4326
+            pytest.param("EPSG:4326", "65,-180,85,180", 20, id="lonlat"),
+            # The whole width of the world in Mercator, from about 65 to 85 degrees north
+            pytest.param("EPSG:3857", "-20037508.34,9700000,20037508.34,19900000", 92, id="mercator"),
+        ],
+    )
+    def test_getmap_reprojected_grid_has_no_gap_at_the_dateline(self, crs, bbox, height):
+        """
+        The dateline runs through cells of a polar stereographic grid. In a map of the whole width of the world these cells
+        lie over both the eastern and the western edge: they must be drawn at both, without a gap at the edges of the map.
+        """
+        env = make_adaguc_autoresource_env(self.testresultspath, self.expectedoutputsspath)
+        status, data, _ = AdagucTestTools().runADAGUCServer(
+            "source=polar_stereographic_longitude/polar_stereographic_longitude.nc&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=longitude"
+            f"&WIDTH=360&HEIGHT={height}&CRS={crs.replace(':', '%3A')}&BBOX={bbox}&STYLES=auto%2Fnearest&FORMAT=image/png&TRANSPARENT=TRUE",
+            env=env,
+        )
+        assert status == 0
+        assert data[:4] == b"\x89PNG"
+        alpha = np.array(Image.open(io.BytesIO(data)).convert("RGBA").getchannel("A"))
+        assert alpha.shape == (height, 360)
+        empty_columns = np.flatnonzero((alpha == 0).any(axis=0)).tolist()
+        assert (alpha == 255).all(), f"{(alpha == 0).sum()} transparent pixels, in columns {empty_columns}"

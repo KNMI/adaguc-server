@@ -8,6 +8,7 @@ import os.path
 import unittest
 import json
 import re
+import urllib.parse
 import datetime
 import netCDF4
 from adaguc.AdagucTestTools import AdagucTestTools
@@ -2660,3 +2661,46 @@ class TestWMS(unittest.TestCase):
             "test_wms_getmap_palette_overwrite_erases_background.png",
             "DATASET=adaguc.tests.palette_overwrite&SERVICE=WMS&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=testdata&WIDTH=256&HEIGHT=256&CRS=EPSG%3A4326&BBOX=30,-30,75,30&STYLES=overwrite_erase%2Fnearest&FORMAT=image/png&TRANSPARENT=FALSE&BGCOLOR=0xFF0000",
         )
+
+    # Issue #878: xarray writes a str coordinate as a fixed-length char array, char risk_profile(risk_profile, string16)
+    # with _Encoding = "utf-8". Each row is one string value of the risk_profile dimension.
+    FIXED_LENGTH_STRING_DIMENSION_VALUES = [
+        "gust gte 60 kph",
+        "gust gte 75 kph",
+        "gust gte 90 kph",
+        "gust gte 100 kph",
+        "gust gte 115 kph",
+        "gust gte 120 kph",
+        "gust gte 130 kph",
+    ]
+
+    def test_WMSGetCapabilities_fixed_length_string_dimension(self):
+        AdagucTestTools().cleanTempDir()
+        status, data, _ = AdagucTestTools().runADAGUCServer(
+            "source=test_fixed_length_string_dimension.nc&SERVICE=WMS&request=getcapabilities", env=self.env
+        )
+        self.assertEqual(status, 0)
+        # The char coordinate variable risk_profile(risk_profile, string16) is a dimension, not a layer
+        self.assertNotIn(b"misconfigured", data)
+        root = etree.fromstring(data)
+        namespaces = {"wms": "http://www.opengis.net/wms"}
+        layer_names = root.xpath("//wms:Layer[wms:Name]/wms:Name/text()", namespaces=namespaces)
+        self.assertEqual(layer_names, ["probability"])
+        layer = root.xpath("//wms:Layer[wms:Name='probability']", namespaces=namespaces)[0]
+        dimension = layer.xpath("wms:Dimension[@name='risk_profile']", namespaces=namespaces)[0]
+        self.assertEqual(dimension.text.split(","), self.FIXED_LENGTH_STRING_DIMENSION_VALUES)
+        self.assertIn(dimension.get("default"), self.FIXED_LENGTH_STRING_DIMENSION_VALUES)
+
+    def test_WMSGetFeatureInfo_fixed_length_string_dimension(self):
+        AdagucTestTools().cleanTempDir()
+        # The probability field is 10 * the index of the risk profile
+        for index, risk_profile in enumerate(self.FIXED_LENGTH_STRING_DIMENSION_VALUES):
+            with self.subTest(risk_profile=risk_profile):
+                status, data, _ = AdagucTestTools().runADAGUCServer(
+                    "source=test_fixed_length_string_dimension.nc&SERVICE=WMS&REQUEST=GetFeatureInfo&VERSION=1.3.0"
+                    "&LAYERS=probability&QUERY_LAYERS=probability&CRS=EPSG%3A4326&BBOX=50.5,3.5,53.5,6.5&WIDTH=3&HEIGHT=3&I=1&J=1"
+                    f"&STYLES=&INFO_FORMAT=application/json&DIM_risk_profile={urllib.parse.quote(risk_profile)}",
+                    env=self.env,
+                )
+                self.assertEqual(status, 0)
+                self.assertEqual(float(json.loads(data)[0]["data"][risk_profile]), index * 10)

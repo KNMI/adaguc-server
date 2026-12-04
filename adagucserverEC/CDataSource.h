@@ -26,6 +26,7 @@
 #ifndef CDATASOURCE_H
 #define CDATASOURCE_H
 
+#include <cmath>
 #include <cstddef>
 #include "CStyleConfiguration.h"
 #include "Types/CPointTypes.h"
@@ -50,7 +51,7 @@ struct DataObject {
   bool hasNodataValue = false;
   bool noFurtherProcessing = false;
   bool filterFromOutput = false; // When set to true, this dataobject is not returned in the GetFeatureInfo response.
-  double dfNodataValue;
+  double dfNodataValue = NAN; // Some code compares with it without looking at hasNodataValue
   std::string dataObjectName;
   std::string variableName;
   std::string overruledUnits;

@@ -926,7 +926,13 @@ int CDataReader::open(CDataSource *dataSource, int mode, int x, int y, int *grid
     dataSource->getDataObject(varNr)->points.clear();
   }
 
-  if (parseDimensions(dataSource, mode, x, y, gridExtent) != 0) {
+  int parseDimensionsStatus = parseDimensions(dataSource, mode, x, y, gridExtent);
+  if (gridExtent != NULL && dataSource->formatConverterActive == false && dataSource->varX != nullptr && dataSource->varY != nullptr) {
+    // The x and y coordinates of a part of the grid are not kept: the next reader needs those of the whole grid
+    dataSource->varX->freeData();
+    dataSource->varY->freeData();
+  }
+  if (parseDimensionsStatus != 0) {
     CDBError("Unable to parseDimensions");
     return 1;
   }

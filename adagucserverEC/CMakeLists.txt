@@ -83,6 +83,8 @@ add_library(
     utils/LayerMetadataStore.cpp
     utils/StyleSheetValidation.h
     utils/StyleSheetValidation.cpp
+    utils/DimensionKind.h
+    utils/DimensionKind.cpp
     utils/StyleSheetHandler.h
     utils/StyleSheetHandler.cpp
     utils/XMLGenUtils.h
@@ -90,6 +92,8 @@ add_library(
     utils/CXMLTemplates.h
     utils/LayerUtils.h
     utils/LayerUtils.cpp
+    utils/DimensionAsLayers.h
+    utils/DimensionAsLayers.cpp
     utils/LayerMetadataToJson.h
     utils/LayerMetadataToJson.cpp
     utils/UpdateLayerMetadata.h
@@ -288,7 +292,7 @@ target_include_directories(adagucserverEC PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${C
 target_link_libraries(adagucserverEC CCDFDataModel hclasses ${NetCDF_LIBRARIES} ${HDF5_LIBRARIES} ${Cairo_LIBRARIES} Fontconfig::Fontconfig ${LIBXML2_LIBRARY} Threads::Threads ${PNG_LIBRARY} ${PROJ_LIBRARIES} ${UDUNITS2_LIBRARIES} ${GD_LIBRARIES} ${CURL_LIBRARIES} ${GeoTIFF_LIBRARIES} TIFF::TIFF ${PostgreSQL_LIBRARIES} ${WebP_LIBRARIES} ZLIB::ZLIB)
 
 # Build unit test executable
-add_executable(testadagucserver testadagucserver.cpp)
+add_executable(testadagucserver testadagucserver.cpp testnetcdfdatawriter.cpp testgdwfindpixelextent.cpp)
 target_link_libraries(testadagucserver PRIVATE adagucserverEC CCDFDataModel hclasses CppUnitLite)
 
 # Build unit tests for timeutils

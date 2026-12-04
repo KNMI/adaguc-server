@@ -54,6 +54,31 @@ GenericDataWarper::~GenericDataWarper() {
 }
 
 // Reproj back and forth boundingbox in GeoParameters to make valid proj coordinates which always have the same range.
+double getWorldWidth(CImageWarper &warper) {
+  // Trimmed: a configured proj4 string can start with a space (like EPSG:900913), and the projection checks expect "+proj=" first.
+  std::string destinationProj4 = CT::trim(warper.getDestProjString());
+  double world = 0;
+  if (isLonLatProjection(destinationProj4)) {
+    world = 360;
+  } else if (isMercatorProjection(destinationProj4)) {
+    double x0 = 0, x1 = 1, y0 = 0, y1 = 0;
+    if (warper.reprojfromLatLon(x0, y0) == 0 && warper.reprojfromLatLon(x1, y1) == 0) world = 360 * (x1 - x0);
+  }
+  return world > 0 && std::isfinite(world) ? world : 0;
+}
+
+std::vector<double> getWorldShifts(CImageWarper &warper, const f8box &bbox) {
+  const double world = getWorldWidth(warper);
+  std::vector<double> shifts;
+  if (world == 0) return shifts;
+  const double left = std::min(bbox.left, bbox.right), right = std::max(bbox.left, bbox.right);
+  const double edge = world / 2 - 1e-9 * world; // A bbox that ends at the edge of the world is not in the next one
+  for (int times : {-2, -1, 1, 2}) {
+    if (left + times * world < edge && right + times * world > -edge) shifts.push_back(times * world);
+  }
+  return shifts;
+}
+
 f8box reprojBBox(GeoParameters &input, CImageWarper *warper) {
   StopWatch_Measure("[reprojBBox]");
   f8box output = input.bbox;
