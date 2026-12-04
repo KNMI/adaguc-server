@@ -89,7 +89,7 @@ int CGridFileDataWriter::init(CServerParams *_srvParam, CDataSource *dataSource,
     for (int j = 0; j < 4; j++) dfSrcBBOX[j] = dataSource->dfBBOX[j];
     srvParam->geoParams.bbox.toArray(dfDstBBOX);
     /* CRS is provided, but not RESX+RESY or HEIGHT+WIDTH, calculate here */
-    if (srvParam->dfResX == 0 && srvParam->dfResY == 0 && srvParam->geoParams.width == 1 && srvParam->geoParams.height == 1) {
+    if (srvParam->dfResX == 0 && srvParam->dfResY == 0 && !srvParam->dFound_WidthOrHeight) {
       CImageWarper warper;
       dataSource->srvParams = this->srvParam;
       status = warper.initreproj(dataSource, this->srvParam->geoParams, &srvParam->cfg->Projection);
@@ -237,7 +237,7 @@ int CGridFileDataWriter::addData(std::vector<CDataSource *> &dataSources) {
   GDWArgs args = {.warper = &warper, .sourceData = sourceData, .sourceGeoParams = sourceGeo, .destGeoParams = srvParam->geoParams};
 
 #define RENDER(CDFTYPE, CPPTYPE)                                                                                                                                                                       \
-  if (dataType == CDFTYPE) genericDataWarper.render<CPPTYPE>(args, [&](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction(x, y, val, warperState, drawFunctionState); });
+  if (dataType == CDFTYPE) genericDataWarper.renderRepeatingWorld<CPPTYPE>(args, [&](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction(x, y, val, warperState, drawFunctionState); });
   ENUMERATE_OVER_CDFTYPES(RENDER)
 #undef RENDER
 

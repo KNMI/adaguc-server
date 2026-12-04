@@ -1,5 +1,7 @@
 import json
 import os
+import re
+
 import pytest
 from adaguc.AdagucTestTools import AdagucTestTools
 
@@ -96,6 +98,23 @@ class TestKMDS:
 
         # TODO: Value does not seem to be stored in the json.
         assert AdagucTestTools().compareFile(self.expectedoutputsspath + filename, self.testresultspath + filename)
+
+    def test_kmds_autowms_scalar_char_variables_are_no_layers(self):
+        """
+        KMDS 10-minute files have char scalars that only carry attributes, like nhc and za. AutoWMS used to offer them as
+        point layers, and GetCapabilities crashed (SIGSEGV) when it read them as (station, string length) arrays.
+        """
+        AdagucTestTools().cleanTempDir()
+        source = "kmds/kmds_with_scalar_char_variables.nc"
+
+        env = make_adaguc_env()
+        status, data, _ = AdagucTestTools().runADAGUCServer(f"source={source.replace('/', '%2F')}&SERVICE=WMS&REQUEST=GetCapabilities", env=env)
+        assert status == 0
+        capabilities = data.decode()
+        assert "misconfigured" not in capabilities
+        layer_names = re.findall(r"<Name>([^<]+)</Name>", capabilities)
+        assert "ta" in layer_names and "ff" in layer_names
+        assert "nhc" not in layer_names and "za" not in layer_names
 
     def test_kmds_alle_stations_10001_getmetadata_adjusted_units(self):
         AdagucTestTools().cleanTempDir()
