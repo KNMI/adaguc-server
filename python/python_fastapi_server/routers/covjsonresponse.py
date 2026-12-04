@@ -1,14 +1,9 @@
 from fastapi import Response
 from pydantic import BaseModel
 
-# The media type of the OGC CoverageJSON standard, which OGC API EDR 1.2 names too. Before it became a standard,
-# CoverageJSON had application/prs.coverage+json, which is still accepted as value of the f parameter.
-COVERAGEJSON_MEDIA_TYPE = "application/vnd.cov+json"
-COVERAGEJSON_FORMATS = ("CoverageJSON", COVERAGEJSON_MEDIA_TYPE, "application/prs.coverage+json")
-
 
 class CovJSONResponse(Response):
-    media_type = COVERAGEJSON_MEDIA_TYPE
+    media_type = "application/prs.coverage+json"
 
 
 def create_coveragejson_response(coverage: BaseModel, response: Response | None = None) -> CovJSONResponse:

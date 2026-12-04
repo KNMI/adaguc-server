@@ -79,51 +79,15 @@ def read_source_values(filename: str, variable: str):
         return np.array(dataset.variables[variable][:])
 
 
+# The grids of data/datasets/cell_number_grid, see create_cell_number_grid.py there
 CELL_NUMBER_GRID_CELLS = 60
 CELL_NUMBER_GRID_CELLSIZE = 0.1
 
 
-def write_cell_number_grid(path: str, x_ascending: bool, y_ascending: bool):
-    """
-    Writes a lat/lon grid of 60 x 60 cells of 0.1 degree, from 0 to 6 degrees, without nodata. Every cell holds
-    row * 1000 + column of its cell in the grid (row 0 is the most southern, column 0 the most western), whatever the
-    order in which x and y are stored, so a returned value tells which cell it came from.
-    """
-    centres = (np.arange(CELL_NUMBER_GRID_CELLS) + 0.5) * CELL_NUMBER_GRID_CELLSIZE
-    x, y = centres, centres
-    rows, columns = np.meshgrid(np.arange(CELL_NUMBER_GRID_CELLS), np.arange(CELL_NUMBER_GRID_CELLS), indexing="ij")
-    cells = (rows * 1000 + columns).astype("f4")
-    if not x_ascending:
-        x, cells = x[::-1], cells[:, ::-1]
-    if not y_ascending:
-        y, cells = y[::-1], cells[::-1, :]
-    with Dataset(path, "w") as dataset:
-        dataset.createDimension("lon", len(x))
-        dataset.createDimension("lat", len(y))
-        dataset.createDimension("time", 1)
-        lon = dataset.createVariable("lon", "f8", ("lon",))
-        lon.standard_name = "longitude"
-        lon.units = "degrees_east"
-        lon[:] = x
-        lat = dataset.createVariable("lat", "f8", ("lat",))
-        lat.standard_name = "latitude"
-        lat.units = "degrees_north"
-        lat[:] = y
-        time = dataset.createVariable("time", "f8", ("time",))
-        time.standard_name = "time"
-        time.units = "seconds since 2020-01-01 00:00:00"
-        time[:] = [0]
-        cell = dataset.createVariable("cell", "f4", ("time", "lat", "lon"))
-        cell.long_name = "row * 1000 + column of the cell in the grid"
-        cell.units = "1"
-        cell[0] = cells
-
-
 def assert_pixels_have_the_cell_at_their_centre(netcdf: bytes, width: int, height: int):
     """
-    Checks a WCS GetCoverage result of a grid written by write_cell_number_grid: every pixel has a value, and it is the
-    value of the source cell that contains the centre of the pixel. A centre exactly on the edge of two cells can have
-    the value of either.
+    Checks a result of a grid of data/datasets/cell_number_grid: every pixel has the value of the source cell at its centre,
+    or of either cell when the centre is on the edge of two cells.
     """
     with Dataset("filename.nc", memory=netcdf) as dataset:
         variable = dataset.variables["cell"]
@@ -957,20 +921,14 @@ class TestWCS:
     @pytest.mark.parametrize("cells_per_pixel", [2, 3, 4, 5, 6, 10])
     def test_WCSGetCoverageNetCDF4_fewer_pixels_than_cells(self, orientation, cells_per_pixel):
         """
-        A request without reprojection for fewer pixels than the data has cells gives every pixel a value: the value of
-        the source cell at its centre, whatever the order in which x and y are stored. With an even number of cells per
-        pixel the centre of a pixel is exactly on the edge of two cells, and it gets one of those two. Before, such a
-        pixel could get no cell at all, because the edges of two neighbouring cells were calculated in different ways and
-        could differ by a rounding error: with 6 cells per pixel 3 of the 10 columns and rows stayed empty.
+        Without reprojection and with fewer pixels than cells, every pixel gets the source cell at its centre, whatever
+        the order in which x and y are stored.
         """
         AdagucTestTools().cleanTempDir()
-        filename = f"test_WCSGetCoverageNetCDF4_fewer_pixels_than_cells_{orientation}.nc"
-        write_cell_number_grid(self.testresultspath + filename, "xasc" in orientation, "yasc" in orientation)
         extent = CELL_NUMBER_GRID_CELLS * CELL_NUMBER_GRID_CELLSIZE
         size = CELL_NUMBER_GRID_CELLS // cells_per_pixel
-        # The autoresource configuration also reads files from tests/testresults
         status, data, _ = AdagucTestTools().runADAGUCServer(
-            f"source=TestWCS/{filename}&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=cell&CRS=EPSG%3A4326&FORMAT=NetCDF4"
+            f"source=cell_number_grid/cell_number_grid_{orientation}.nc&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=cell&CRS=EPSG%3A4326&FORMAT=NetCDF4"
             f"&BBOX=0,0,{extent},{extent}&WIDTH={size}&HEIGHT={size}",
             env=self.env,
         )
@@ -984,58 +942,107 @@ class TestWCS:
     )
     def test_WCSGetCoverageNetCDF4_as_many_pixels_as_cells_or_more(self, orientation, pixels_per_cell, first_cell, shift, cells):
         """
-        A request without reprojection for as many pixels as the data has cells, or a whole number of pixels per cell,
-        gives every pixel a value: the value of the source cell at its centre. The bbox starts `shift` cells after the
-        lower edge of cell `first_cell` and covers `cells` cells. With these shifts the edges of cells are exactly on
-        centres of pixels (a shift of half a cell with 1 or 3 pixels per cell, of a quarter with 2). Before, a row or
-        column of such pixels could get no cell at all, because the upper edge of a cell and the lower edge of the next
-        were calculated in different ways and could differ by a rounding error.
+        Without reprojection and with a whole number of pixels per cell, every pixel gets the source cell at its centre.
+        The bbox starts `shift` cells after the lower edge of cell `first_cell`, which puts cell edges on pixel centres.
         """
         AdagucTestTools().cleanTempDir()
-        filename = f"test_WCSGetCoverageNetCDF4_as_many_pixels_as_cells_or_more_{orientation}.nc"
-        write_cell_number_grid(self.testresultspath + filename, "xasc" in orientation, "yasc" in orientation)
         start = (first_cell + shift) * CELL_NUMBER_GRID_CELLSIZE
         end = start + cells * CELL_NUMBER_GRID_CELLSIZE
         size = cells * pixels_per_cell
         status, data, _ = AdagucTestTools().runADAGUCServer(
-            f"source=TestWCS/{filename}&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=cell&CRS=EPSG%3A4326&FORMAT=NetCDF4"
+            f"source=cell_number_grid/cell_number_grid_{orientation}.nc&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=cell&CRS=EPSG%3A4326&FORMAT=NetCDF4"
             f"&BBOX={start!r},{start!r},{end!r},{end!r}&WIDTH={size}&HEIGHT={size}",
             env=self.env,
         )
         assert status == 0
         assert_pixels_have_the_cell_at_their_centre(data, size, size)
 
-    def test_WCSGetCoverage_more_than_one_coverage_in_one_file(self):
+    @pytest.mark.parametrize("wcs_format", ["NetCDF4", "geotiff", "aaigrid"])
+    def test_WCSGetCoverage_bbox_beyond_180_degrees(self, wcs_format):
         """
-        A GetCoverage request for more than one coverage gives one NetCDF file with a variable for each. Each coverage
-        has its own dimensions: here two variables of one file with their levels in other dimensions, of 3 and of 4
-        levels, and a variable of another file. Every variable is the same as in a request for that coverage alone.
-        The EDR cube asks for the parameters of a model this way, which opens their files once for all parameters.
+        Beyond 180 degrees east the world repeats, in every format: a bbox one world to the east gives the same values,
+        and a bbox from 0 to 360 gives the two halves of the world swapped.
         """
-        env = make_adaguc_env("testcollection.xml", self.testresultspath, self.expectedoutputsspath)
-        update_db(env)
-        query = (
-            "DATASET=testcollection&SERVICE=WCS&REQUEST=GetCoverage&CRS=EPSG%3A4326&FORMAT=NetCDF4&BBOX=4,51,7,54&WIDTH=6&HEIGHT=5"
-            "&TIME=*&ELEVATION=*&DIM_HEIGHT=*&DIM_REFERENCE_TIME=*&COVERAGE="
-        )
-        coverages = {"testdata": "testdata", "testdata2": "testdata2", "packed_fillvalue": "packed"}
+        AdagucTestTools().cleanTempDir()
 
-        def get_coverage(names: str) -> netCDF4.Dataset:
-            status, data, _ = AdagucTestTools().runADAGUCServer(query + names, env=env)
+        def values(bbox: str):
+            status, data, _ = AdagucTestTools().runADAGUCServer(
+                "source=testdata.nc&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=testdata&CRS=EPSG%3A4326"
+                f"&FORMAT={wcs_format}&BBOX={bbox}&WIDTH=72&HEIGHT=36",
+                env=self.env,
+            )
             assert status == 0
-            return netCDF4.Dataset("coverage.nc", memory=data)
+            if wcs_format == "geotiff":
+                return np.array(read_geotiff(data)[0])
+            if wcs_format == "aaigrid":
+                lines = [line.split() for line in data.decode().splitlines()]
+                return np.array([line for line in lines if line and not line[0][0].isalpha()], dtype=float)
+            with Dataset("filename.nc", memory=data) as dataset:
+                return np.ma.masked_invalid(np.squeeze(dataset.variables["testdata"][:])).filled(-9999)
 
-        with get_coverage(",".join(coverages)) as together:
-            assert together.variables["testdata"].dimensions[-3] != together.variables["testdata2"].dimensions[-3]
-            assert together.variables["testdata"].shape != together.variables["testdata2"].shape and together.variables["testdata"].size > 100
-            for coverage, variable in coverages.items():
-                with get_coverage(coverage) as alone:
-                    assert together.variables[variable].dimensions == alone.variables[variable].dimensions
-                    assert np.array_equal(np.ma.filled(together.variables[variable][:], np.nan), np.ma.filled(alone.variables[variable][:], np.nan), equal_nan=True)
-                    assert together.variables[variable].__dict__ == alone.variables[variable].__dict__
-                    for dimension in alone.variables[variable].dimensions:
-                        assert np.array_equal(together.variables[dimension][:], alone.variables[dimension][:])
+        world = values("-180,-90,180,90")
+        assert world.shape == (36, 72)
+        assert len(np.unique(world)) > 2
+        assert np.array_equal(values("180,-90,540,90"), world)
+        assert np.array_equal(values("0,-90,360,90"), np.roll(world, -36, axis=1))
 
-        # Two coverages of the same variable cannot be in one file: the request is refused
-        status, data, _ = AdagucTestTools().runADAGUCServer(query + "testdata,testdata", env=env)
-        assert status != 0 or not data.startswith(b"\x89HDF")
+    def test_WCSGetCoverage_bbox_beyond_180_degrees_of_polar_stereographic_grid(self):
+        """
+        The same for a grid that needs reprojection and that the dateline runs through: a bbox from 0 to 360 gives the
+        two halves of the world swapped. The cells at the dateline are drawn at both edges of the world, and not as a
+        stripe along a whole latitude.
+        """
+        AdagucTestTools().cleanTempDir()
+
+        def values(bbox: str):
+            status, data, _ = AdagucTestTools().runADAGUCServer(
+                "source=polar_stereographic_longitude/polar_stereographic_longitude.nc&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=longitude&CRS=EPSG%3A4326"
+                f"&FORMAT=NetCDF4&BBOX={bbox}&WIDTH=360&HEIGHT=20",
+                env=self.env,
+            )
+            assert status == 0
+            with Dataset("filename.nc", memory=data) as dataset:
+                variable = dataset.variables["longitude"]
+                return np.ma.masked_invalid(np.squeeze(variable[:])), np.array(dataset.variables[variable.dimensions[-1]][:])
+
+        def assert_pixels_have_their_own_longitude(pixels, x):
+            assert pixels.shape == (20, 360)
+            # Also the cells that the dateline runs through are drawn, on both sides of the world
+            assert pixels.count() == pixels.size
+            difference = np.ma.filled(np.abs((pixels - x[np.newaxis, :] + 180) % 360 - 180), 0)
+            wrong = np.argwhere(difference > 15)
+            assert (
+                len(wrong) == 0
+            ), f"{len(wrong)} of {pixels.size} pixels do not have their own longitude, the first at row {wrong[0][0]}, longitude {x[wrong[0][1]]:g}: {pixels[tuple(wrong[0])]:g}"
+
+        world, world_x = values("-180,65,180,85")
+        assert_pixels_have_their_own_longitude(world, world_x)
+        beyond, beyond_x = values("0,65,360,85")
+        assert_pixels_have_their_own_longitude(beyond, beyond_x)
+        assert np.array_equal(beyond.filled(-9999), np.roll(world.filled(-9999), -180, axis=1))
+
+    @pytest.mark.parametrize("crs", ["EPSG:3857", "EPSG:900913"])
+    def test_WCSGetCoverage_bbox_beyond_the_edge_of_the_mercator_world(self, crs):
+        """
+        Beyond the edge of the world in Mercator the world repeats as well. EPSG:900913 is configured with a proj4 string
+        that starts with a space, and must still be recognised as Mercator.
+        """
+        AdagucTestTools().cleanTempDir()
+        half_world = 20037508.342789244
+
+        def values(left: float, right: float):
+            status, data, _ = AdagucTestTools().runADAGUCServer(
+                f"source=testdata.nc&SERVICE=WCS&REQUEST=GetCoverage&COVERAGE=testdata&CRS={crs}"
+                f"&FORMAT=NetCDF4&BBOX={left},-10000000,{right},10000000&WIDTH=72&HEIGHT=36",
+                env=self.env,
+            )
+            assert status == 0
+            with Dataset("filename.nc", memory=data) as dataset:
+                return np.ma.masked_invalid(np.squeeze(dataset.variables["testdata"][:])).filled(-9999)
+
+        world = values(-half_world, half_world)
+        assert len(np.unique(world)) > 2
+        # One world to the east gives the same values
+        assert np.array_equal(values(half_world, 3 * half_world), world)
+        # From 0 to one world wide gives the two halves of the world swapped
+        assert np.array_equal(values(0, 2 * half_world), np.roll(world, -36, axis=1))

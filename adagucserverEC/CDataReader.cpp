@@ -926,7 +926,13 @@ int CDataReader::open(CDataSource *dataSource, int mode, int x, int y, int *grid
     dataSource->getDataObject(varNr)->points.clear();
   }
 
-  if (parseDimensions(dataSource, mode, x, y, gridExtent) != 0) {
+  int parseDimensionsStatus = parseDimensions(dataSource, mode, x, y, gridExtent);
+  if (gridExtent != NULL && dataSource->formatConverterActive == false && dataSource->varX != nullptr && dataSource->varY != nullptr) {
+    // The x and y coordinates of a part of the grid are not kept: the next reader needs those of the whole grid
+    dataSource->varX->freeData();
+    dataSource->varY->freeData();
+  }
+  if (parseDimensionsStatus != 0) {
     CDBError("Unable to parseDimensions");
     return 1;
   }
@@ -1268,9 +1274,7 @@ int CDataReader::open(CDataSource *dataSource, int mode, int x, int y, int *grid
         if (dataSource->getDataObject(varNr)->cdfVariable->getType() == CDF_DOUBLE) {
           // packed data to be unpacked to DOUBLE:
           double *_data = (double *)dataSource->getDataObject(varNr)->cdfVariable->data;
-          // The size is looked up once: calling getDataObject and getSize for every value took as long as the scaling itself
-          size_t l = dataSource->getDataObject(varNr)->cdfVariable->getSize();
-          for (size_t j = 0; j < l; j++) {
+          for (size_t j = 0; j < dataSource->getDataObject(varNr)->cdfVariable->getSize(); j++) {
             _data[j] = _data[j] * dfscale_factor + dfadd_offset;
           }
 
@@ -1379,10 +1383,9 @@ CDataReader::DimensionType CDataReader::getDimensionType(CDFObject *, CDF::Varia
 
   std::string standardName = "";
 
-  // Without exceptions: this runs for every dimension each time a file is opened, which is for every time step and level
-  CDF::Attribute *standardNameAttribute = variable->getAttributeNE("standard_name");
-  if (standardNameAttribute != nullptr) {
-    standardName = standardNameAttribute->toString();
+  try {
+    standardName = variable->getAttributeThrows("standard_name")->toString();
+  } catch (int e) {
   }
 
   if (standardName.length() == 0) {
@@ -1399,9 +1402,9 @@ CDataReader::DimensionType CDataReader::getDimensionType(CDFObject *, CDF::Varia
 
   // If no standard_name matches, try to determine dimension type on _CoordinateAxisType attribute, CDM standard
   std::string coordinateAxisType = "";
-  CDF::Attribute *coordinateAxisTypeAttribute = variable->getAttributeNE("_CoordinateAxisType");
-  if (coordinateAxisTypeAttribute != nullptr) {
-    coordinateAxisType = coordinateAxisTypeAttribute->toString();
+  try {
+    coordinateAxisType = variable->getAttributeThrows("_CoordinateAxisType")->toString();
+  } catch (int e) {
   }
   coordinateAxisType = CT::toLowerCase(coordinateAxisType);
   if (coordinateAxisType == "ensemble") return dtype_member;
@@ -1411,8 +1414,10 @@ CDataReader::DimensionType CDataReader::getDimensionType(CDFObject *, CDF::Varia
   if (coordinateAxisType == "runtime") return dtype_reference_time;
 
   // Try to find elevation dimension based on positive attribute existence (CF)
-  if (variable->getAttributeNE("positive") != nullptr) {
+  try {
+    variable->getAttributeThrows("positive");
     return dtype_elevation;
+  } catch (int e) {
   }
 
   return dtype_normal;

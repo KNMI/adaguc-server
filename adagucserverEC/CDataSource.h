@@ -51,7 +51,7 @@ struct DataObject {
   bool hasNodataValue = false;
   bool noFurtherProcessing = false;
   bool filterFromOutput = false; // When set to true, this dataobject is not returned in the GetFeatureInfo response.
-  double dfNodataValue = NAN; // Only a value of the data when hasNodataValue is set. NAN, and not left unset: some code compares with it without looking at hasNodataValue
+  double dfNodataValue = NAN; // Some code compares with it without looking at hasNodataValue
   std::string dataObjectName;
   std::string variableName;
   std::string overruledUnits;

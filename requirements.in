@@ -19,7 +19,6 @@ isodate~=0.7
 lxml~=6.1
 netCDF4~=1.7
 numpy~=2.4
-orjson~=3.11
 pydantic~=2.6
 pyproj~=3.8
 pytz~=2026.2

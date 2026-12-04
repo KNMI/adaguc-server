@@ -63,7 +63,7 @@
           },
           "unit": {
             "symbol": {
-              "value": "testunits",
+              "value": "unknown",
               "type": "http://www.opengis.net/def/uom/UCUM"
             }
           }
@@ -159,7 +159,7 @@
           },
           "unit": {
             "symbol": {
-              "value": "testunits",
+              "value": "unknown",
               "type": "http://www.opengis.net/def/uom/UCUM"
             }
           }
@@ -207,7 +207,7 @@
       },
       "unit": {
         "symbol": {
-          "value": "testunits",
+          "value": "unknown",
           "type": "http://www.opengis.net/def/uom/UCUM"
         }
       }

@@ -75,8 +75,6 @@ numpy==2.5.4
     #   -r requirements.in
     #   cftime
     #   netcdf4
-orjson==3.13.0
-    # via -r requirements.in
 owslib==0.29.3
     # via -r requirements.in
 packaging==26.3

@@ -127,10 +127,8 @@ int CCreateTiles::createTilesForFile(CDataSource *baseDataSource, int, std::stri
     CDBError("Unable to open input file for tiles: %s", dataSourceToTile->getFileName().c_str());
     return 1;
   }
-  // Enable cache for the variable to tile, to speed up reading data for each tile: the whole grid is then read once. Not with
-  // optimizeextent="true": every tile then reads its own part of the grid, and a cached variable is not read again for another part.
-  bool tilesReadTheirExtent = tileSettings.attr.optimizeextent == "true";
-  dataSourceToTile->getFirstAvailableDataObject()->cdfVariable->enableCache = !tilesReadTheirExtent;
+  // Enable cache for the variable to tile, to speed up reading data for each tile. Not with optimizeextent: each tile reads its own part.
+  dataSourceToTile->getFirstAvailableDataObject()->cdfVariable->enableCache = tileSettings.attr.optimizeextent != "true";
   // Extract time and set it.
   try {
     auto var = dataSourceToTile->getFirstAvailableDataObject()->cdfObject->getVariableNE("time");

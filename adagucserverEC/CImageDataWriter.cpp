@@ -24,10 +24,6 @@
  ******************************************************************************/
 
 
-#include "utils/sourceExtentToRead.h"
-#include "GenericDataWarper/GDWDrawFunctionSettings.h"
-#include <algorithm>
-#include <cmath>
 #include <vector>
 #include <iterator>
 #include <limits>
@@ -859,58 +855,6 @@ int CImageDataWriter::getFeatureInfoVirtual(std::vector<CDataSource *> dataSourc
   return getFeatureInfoVirtualForSolarTerminator(this, dataSources, dataSourceIndex, dX, dY, srvParams);
 }
 
-// GetMap can read only the part of the grid that the image shows, see findSourceExtentToRead, when the image is the same as with the
-// whole grid: for a layer of a grid in a file, drawn cell by cell, or from a cell and the cells next to it. extraCells becomes the
-// number of cells around a cell that the style uses beyond those.
-// Not for what is drawn from the whole grid, or what is not known to be the same:
-// - Wind barbs, vectors, points, polygons and stippling: which ones are drawn can depend on where the grid starts.
-// - Data post processors, except those that change every cell on its own.
-static bool drawsTheSameFromAPartOfTheGrid(CDataSource *dataSource, int &extraCells) {
-  extraCells = 0;
-  if (dataSource->dLayerType != CConfigReaderLayerTypeDataBase || dataSource->cfgLayer == nullptr) return false;
-  CStyleConfiguration *styleConfiguration = dataSource->getStyle();
-  if (styleConfiguration == nullptr) return false;
-
-  const int cellByCell = RM_NEAREST | RM_BILINEAR | RM_SHADED | RM_CONTOUR | RM_RGBA | RM_HILLSHADED | RM_GENERIC;
-  auto renderMethod = styleConfiguration->renderMethod;
-  if (renderMethod == RM_UNDEFINED || (renderMethod & ~cellByCell) != 0) return false;
-  if (!styleConfiguration->vectorIntervals.empty() || !styleConfiguration->thinningList.empty() || !styleConfiguration->featureIntervals.empty()) return false;
-
-  static const std::vector<std::string> perCell = {"metadata_variable", "convert_units", "toknots", "windspeed_knots_to_ms", "ax+b", "dbztorr"};
-  auto isPerCell = [](const std::string &algorithm) { return std::find(perCell.begin(), perCell.end(), algorithm) != perCell.end(); };
-  for (const auto &processor : dataSource->cfgLayer->DataPostProc) {
-    if (!isPerCell(processor.attr.algorithm)) return false;
-  }
-  for (const auto &processor : styleConfiguration->dataPostProcessors) {
-    if (!isPerCell(processor.attr.algorithm)) return false;
-  }
-
-  // Hill shading uses the cells up to three further
-  if (renderMethod & RM_HILLSHADED) extraCells = 2;
-  // A smoothing filter takes the mean of the cells within its radius
-  if (!styleConfiguration->smoothingFilterVector.empty() && !styleConfiguration->smoothingFilterVector.back().elementValue.empty()) {
-    double radius = atof(styleConfiguration->smoothingFilterVector.back().elementValue.c_str());
-    if (!(radius >= 0) || radius > 1000) return false;
-    extraCells += int(std::ceil(radius)) + 1;
-  }
-  return true;
-}
-
-// The colours of the image come from the shade intervals of the style, each with its own minimum, maximum and colour, and not from
-// the legend. Then a legend that stretches to the lowest and highest value of the data does not change the image.
-// Call after the header of the data source is opened.
-static bool coloursComeFromShadeIntervals(CDataSource *dataSource, CDrawImage *drawImage, CServerParams *srvParam) {
-  // A legend that is drawn in the image shows the lowest and highest value
-  if (!srvParam->showLegendInImage.empty() && srvParam->showLegendInImage != "false") return false;
-  CStyleConfiguration *styleConfiguration = dataSource->getStyle();
-  if (styleConfiguration == nullptr || dataSource->getFirstAvailableDataObject() == nullptr) return false;
-  // Only for the generic renderer: it is known to take its colours from the intervals
-  const int genericRenderer = RM_BILINEAR | RM_SHADED | RM_CONTOUR | RM_GENERIC;
-  if ((styleConfiguration->renderMethod & genericRenderer) == 0 || (styleConfiguration->renderMethod & ~genericRenderer) != 0) return false;
-  GDWDrawFunctionSettings settings = getDrawFunctionSettings(dataSource, drawImage, styleConfiguration);
-  return settings.isUsingShadeIntervals && settings.shadeInterval <= 0 && !settings.intervals.empty() && !settings.drawgridboxoutline;
-}
-
 int CImageDataWriter::warpImage(CDataSource *dataSource, CDrawImage *drawImage) {
 
   // Open the data of this dataSource
@@ -918,40 +862,31 @@ int CImageDataWriter::warpImage(CDataSource *dataSource, CDrawImage *drawImage) 
 
   CDataReader reader;
 
-  // Read only the part of the grid that the image shows, when the layer is drawn the same from that part
-  AxesOfExtent axesOfExtent;
-  bool readsSourceExtent = false;
-  int extraCells = 0;
-  if (drawsTheSameFromAPartOfTheGrid(dataSource, extraCells)) {
+  bool usePixelExtent = false;
+  if (usePixelExtent) {
+
     status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_HEADER);
+    CImageWarper warper;
+
+    status = warper.initreproj(dataSource, srvParam->geoParams, &srvParam->cfg->Projection);
     if (status != 0) {
-      CDBError("Could not open file: %s", dataSource->getFileName().c_str());
+      CDBError("Unable to initialize projection");
       return 1;
     }
-    // A legend without a scale stretches to the lowest and highest value of the data, which are those of the whole grid: the colours
-    // of a part would be other ones. Unless the colours do not come from the legend.
-    bool coloursNeedTheWholeGrid = dataSource->stretchMinMax && dataSource->hasFieldData && !coloursComeFromShadeIntervals(dataSource, drawImage, srvParam);
-    if (!coloursNeedTheWholeGrid && dataSource->hasFieldData) {
-      CImageWarper extentWarper;
-      if (extentWarper.initreproj(dataSource, drawImage->geoParams, &srvParam->cfg->Projection) == 0) {
-        std::string destinationProj4 = CImageWarper::getProj4FromId(dataSource, drawImage->geoParams.crs);
-        bool worldRepeats = !getWorldShifts(destinationProj4, drawImage->geoParams.bbox, extentWarper).empty();
-        int sourceExtent[4];
-        bool partOfTheGrid = findSourceExtentToRead(dataSource, drawImage->geoParams, &extentWarper, worldRepeats, extraCells, sourceExtent);
-        // At the edges of the grid, hill shading takes the cells of the other side of the grid: those of the whole grid
-        if (partOfTheGrid && (dataSource->getStyle()->renderMethod & RM_HILLSHADED)) {
-          partOfTheGrid = sourceExtent[0] > 0 && sourceExtent[1] > 0 && sourceExtent[2] < dataSource->dWidth && sourceExtent[3] < dataSource->dHeight;
-        }
-        if (partOfTheGrid) {
-          readsSourceExtent = true;
-          axesOfExtent.dataSource = dataSource;
-          CDBDebug("Reading columns %d to %d and rows %d to %d of the grid of %d x %d cells", sourceExtent[0], sourceExtent[2], sourceExtent[1], sourceExtent[3], dataSource->dWidth, dataSource->dHeight);
-          status = reader.openExtent(dataSource, CNETCDFREADER_MODE_OPEN_EXTENT, sourceExtent);
-        }
-      }
-    }
-  }
-  if (!readsSourceExtent) {
+
+    GeoParameters sourceGeo;
+
+    sourceGeo.width = dataSource->dWidth;
+    sourceGeo.height = dataSource->dHeight;
+    sourceGeo.bbox = dataSource->dfBBOX;
+    sourceGeo.cellsizeX = dataSource->dfCellSizeX;
+    sourceGeo.cellsizeY = dataSource->dfCellSizeY;
+    sourceGeo.crs = dataSource->nativeProj4;
+    int PXExtentBasedOnSource[4];
+    gdwFindPixelExtent(PXExtentBasedOnSource, sourceGeo, srvParam->geoParams, &warper);
+
+    status = reader.openExtent(dataSource, CNETCDFREADER_MODE_OPEN_EXTENT, PXExtentBasedOnSource);
+  } else {
     status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_ALL);
   }
 

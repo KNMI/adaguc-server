@@ -225,29 +225,6 @@ rotated coordinates of the grid. Each request starts with:
 - **`resolution-x=9&resolution-y=9`:** in x, 18 cells / 9 gives every 2nd cell and 9 positions. In y, 19 cells / 9
   is 2.1, rounded up to every 3rd cell, which gives 6 positions instead of 9.
 
-### Limit on the size of a cube
-
-A cube query of a large area, many time steps and many levels can ask for more values than a server should read
-and return in one request. Set the environment variable `ADAGUC_EDR_CUBE_MAX_CELLS` to the largest number of values
-that a cube query returns for one parameter: the number of positions in x times the number in y, for every time
-step, level and other dimension value. With `ADAGUC_EDR_CUBE_MAX_CELLS=1000000`, a cube of 500 x 400 positions
-returns up to 5 time steps of one level, or one time step of 5 levels, of each parameter.
-
-A cube with more values returns HTTP 413, as
-[OGC API EDR](https://docs.ogc.org/is/19-086r6/19-086r6.html#http-status-codes) describes, with a message that tells
-how many values were asked for and what the limit is:
-
-```json
-{
-  "code": "413",
-  "description": "The cube of parameter my_temperature has 4000000 values: 500 x 400 positions for 20 time steps, levels or other dimension values. That is more than the maximum of 1000000 values for a parameter of a cube query. Ask for a smaller bbox, for fewer time steps or levels, or for fewer positions with resolution-x and resolution-y."
-}
-```
-
-The limit is for each parameter of the query, not for all parameters together, and it is checked before any data
-is read. Without the variable there is no limit other than 20000 positions in x and in y, and the `maxquerylimit`
-of the layer for the number of time steps and levels.
-
 ### Differences from OGC API EDR
 
 `resolution-x` and `resolution-y` follow these requirements of [OGC API EDR 1.2](https://docs.ogc.org/is/19-086r9/19-086r9.html), with the differences below:
@@ -276,51 +253,6 @@ invalid value.
   intervals. ADAGUC treats both as a number of positions.
 - **`resolution-z`** ([A.65](https://docs.ogc.org/is/19-086r9/19-086r9.html#req_edr_resolution-z-definition) and
   [A.66](https://docs.ogc.org/is/19-086r9/19-086r9.html#req_edr_resolution-z-response)): not supported. It has no effect on the response.
-
-
-## Precision of the values of cube queries
-
-The values in a cube response are written with the digits the data has, not with the noise of how they are stored:
-`3.8` for packed data that unpacks to `3.8000000000000003` (rounded to 12 significant digits), and `-21.036102` for
-the 32 bit float `-21.036102294921875` (the fewest digits that give the same 32 bit float).
-The coordinates of the axes are written the same way. This makes the response about half as long, and about a tenth
-smaller after compression. Very small and very large numbers can be written with or without an exponent, like
-`0.000007885123` and `6.7315237e+15`; both are valid JSON numbers. A 32 bit float loses nothing: the value written gives the same 32 bit float. A 64 bit value changes by at
-most 5 parts in 10^12, far less than the precision of packed data or of a measurement, so a 64 bit value that really has
-more than 12 significant digits loses the digits after the 12th. Whole numbers below 10^15, like counts, identifiers or
-times in milliseconds, are written as they are.
-
-## CoverageJSON of cube queries
-
-A cube query returns CoverageJSON: a `Coverage` with domain type `Grid`, or a `CoverageCollection` of them for more
-than one parameter or for a dimension like ensemble member. The responses of the tests are valid against the
-[JSON schema](https://schemas.opengis.net/covjson/1.0/coveragejson.json) of the
-[OGC CoverageJSON standard 1.0](https://docs.ogc.org/cs/21-069r2/21-069r2.html).
-
-- **Names:** a range and its parameter have the name of the requested `parameter-name`. A layer with more than one
-  variable, like wind components, gives a coverage for each variable, named `<parameter>.<variable>`, for example
-  `wind-hagl.speed_component`, as position queries do.
-- **Units:** the unit of a parameter is the unit of the returned values: the unit of the layer configuration, also
-  after a unit conversion.
-- **Reference systems:** `x` and `y`, `t` and `z` each have a reference system. The vertical one has no id, but a
-  description with the name of the vertical dimension. For EPSG:4326 the `referencing` lists `y` before `x`, the axis
-  order of that CRS; the values of the `x` axis are always longitudes or eastings.
-- **Media type:** the response has `Content-Type: application/vnd.cov+json`, as the standard and OGC API EDR 1.2
-  name it. Before, it was `application/prs.coverage+json`, the media type of CoverageJSON before it became an OGC
-  standard. This holds for position, trajectory and locations queries too. The `f` parameter accepts `CoverageJSON`
-  and both media types.
-- **Order of the axes:** the `axisNames` of a range are `t`, `z`, `y`, `x`, the order that the standard recommends,
-  whatever the order of the dimensions in the data. `x` is always the last axis and `y` the one before it.
-
-These points differ from the standard:
-
-- **Axes of one value:** the standard recommends to leave an axis with one value out of `axisNames`. The cube keeps
-  them, so `axisNames` and `shape` always have every axis of the domain.
-- **Rotated pole grids with `crs=native`:** see [below](#cube-queries-on-the-native-grid-crsnative). CoverageJSON has
-  no reference system type for a rotated pole.
-- **Dimensions like ensemble member:** a `Grid` cannot have such an axis, so every value of the dimension is a
-  coverage of its own, with the value in a `custom:<dimension>` member of its domain. `custom` is not a registered
-  prefix of CoverageJSON.
 
 ## Cube queries on the native grid (`crs=native`)
 
@@ -437,50 +369,6 @@ and latitudes, and the WKT of the `native` entry in `crs_details` tells how to c
 
 Generic CoverageJSON clients treat a `GeographicCRS` as plain longitude/latitude, so they draw a rotated pole grid in
 the wrong place. Use the WKT from `crs_details` to convert the coordinates.
-
-## Soundings: position or cube
-
-A sounding is all levels at one location, for one or more time steps. Both a position query and a cube query of one
-cell return it, with the same values:
-
-```text
-/edr/collections/edr.mycollection/position?coords=POINT(5.18 52.1)&parameter-name=my_temperature&z=*&datetime=2026-11-19T10:00:00Z/2026-11-19T12:00:00Z
-/edr/collections/edr.mycollection/cube?bbox=5.1795,52.0995,5.1805,52.1005&resolution-x=1&resolution-y=1&parameter-name=my_temperature&z=*&datetime=2026-11-19T10:00:00Z/2026-11-19T12:00:00Z
-```
-
-**Prefer a position query for soundings.** Both read only the cells that they need, but position is made for one
-location and is up to one and a half times as fast, see the table below.
-
-The two differ in these ways:
-
-- **Shape of the response:** position returns a coverage for every parameter and time step, a `VerticalProfile` with
-  the axes `z` and `t`. Cube returns one `Grid` coverage for every parameter, with the axes `t`, `z`, `y` and `x`.
-- **Without `datetime`:** position returns the default time step of the layer. Cube asks for all time steps, which can
-  be more than the `maxquerylimit` of the layer allows for all levels together: the cube then returns HTTP 400, and
-  the reason is in the log of the server only. Give a `datetime` with a cube query for a sounding.
-- **Without `z`:** both return all levels.
-
-A cube query of a part of the grid reads only that part of the files, with a few cells around it. Before, it read
-the whole grid for every time step and level, which made a cube of one cell with many levels take seconds.
-
-Measured on a model with 90 levels on a grid of 676 x 564 cells, in NetCDF files of one time step each, compressed in
-chunks of 60 x 60 cells with all 90 levels. One location, all 90 levels:
-
-| Query | 1 time step, 1 parameter | 22 time steps, 1 parameter | 22 time steps, 5 parameters |
-|---|---|---|---|
-| position | 0.07 s | 0.2 s | 0.45 s |
-| cube, EPSG:4326 or `crs=native` | 0.07 s | 0.27 s | 0.7 s |
-| cube before, reading the whole grid | 17 s | | |
-
-A cube query asks adaguc-server for its parameters together, in one request, when they have the same grid, time
-steps, levels and other dimensions: the files of a model, which hold all its parameters, are then opened once and
-not again for every parameter. Parameters that differ in those are asked for one after the other, as are the
-parameters of a layer with more than one variable (like wind components) and layers of the same variable (like the
-wind speed in two units). The parameters are returned in the order in which they were asked for.
-
-A cube of a larger area of such files still reads many chunks for every level. Set `ADAGUC_CHUNK_CACHE_MB` then, see
-[EnvironmentVariablesAndExitCodes.md](../EnvironmentVariablesAndExitCodes.md): without it a chunk that holds more
-than one level is decompressed again for every level.
 
 ## Trajectory queries
 

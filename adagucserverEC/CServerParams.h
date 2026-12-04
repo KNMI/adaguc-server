@@ -76,7 +76,7 @@ public:
   bool showScaleBarInImage = false;
   bool showNorthArrow = false;
   int dFound_BBOX = 0;
-  // WIDTH or HEIGHT was given in the request, so a WCS GetCoverage of 1x1 is taken literally instead of as "no size given"
+  // WIDTH or HEIGHT was given in the request
   bool dFound_WidthOrHeight = false;
   int imageFormat = IMAGEFORMAT_IMAGEPNG8;
   int imageQuality = 85; // 0-100
@@ -87,9 +87,6 @@ public:
   int requestType = -1;
   int OGCVersion = -1;
   int WCS_GoNative = -1;
-  // MAXCELLS of a WCS GetCoverage: the largest number of cells of the coverage that is returned as NetCDF, counted over all its
-  // time steps, levels and other dimension values. 0: no limit.
-  size_t wcsMaxCells = 0;
   double dfResX = 0;
   double dfResY = 0;
   double dX = 0;

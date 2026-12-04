@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Query, Request, Response
 from typing_extensions import Annotated
 
-from .covjsonresponse import COVERAGEJSON_FORMATS, CovJSONResponse, create_coveragejson_response
+from .covjsonresponse import CovJSONResponse, create_coveragejson_response
 from .trajectory_covjson import SectionCoverage, SectionCoverageCollection, sections_from_response
 from .utils.edr_exception import EdrException, exc_failed_call
 from .utils.json_utils import pydantic_json_loads
@@ -54,7 +54,7 @@ async def get_trajectory(
     if len(points) > 1000:
         raise EdrException(400, "Trajectory supports at most 1000 vertices")
     check_crs(crs, allow_native=False, query_type="trajectory")
-    if f not in COVERAGEJSON_FORMATS:
+    if f not in ("CoverageJSON", "application/prs.coverage+json"):
         raise EdrException(400, "Trajectory currently supports CoverageJSON")
     if any(name in request.query_params for name in ("resolution_x", "resolution_y", "resolution-x", "resolution-y")):
         raise EdrException(400, "Trajectory samples native grid cells; resolution_x, resolution_y, resolution-x and resolution-y are not supported")

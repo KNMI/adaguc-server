@@ -1,9 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <Configuration>
-  <!--
-    Air pressure with a flat part of exactly 237.0 hPa, which is a contour level, and a part that goes down to 233 hPa.
-    See data/datasets/contour_plateau/create_contour_plateau.py
-  -->
+  <!-- See data/datasets/contour_plateau/create_contour_plateau.py -->
   <Style name="pressure_contour" title="Pressure contours" abstract="A contour line every hPa, a thick one with its value every 5 hPa, on a transparent background">
     <ContourLine width="2.2" linecolor="#000000" textcolor="#000000" textformatting="%2.0f" interval="5"/>
     <ContourLine width="1.1" linecolor="#444444" textcolor="#000000" textformatting="" interval="1"/>

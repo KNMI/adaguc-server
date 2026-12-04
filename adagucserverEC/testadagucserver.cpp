@@ -2,6 +2,7 @@
 
 #include "CppUnitLite/TestHarness.h"
 #include "CTString.h"
+#include "CTime.h"
 #include "CImageWarper.h"
 #include "CImgRenderFieldVectors.h"
 #include "ProjCache.h"
@@ -37,6 +38,8 @@ int main() {
   TestResult tr;
   TestRegistry::runAllTests(tr);
 
+  // Time instances are kept for the next use; adagucserver frees them when it ends too
+  CTime::cleanInstances();
   proj_clear_cache();
 
   if (tr.failureCount != 0) {

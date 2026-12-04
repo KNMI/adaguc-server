@@ -67,7 +67,6 @@ services:
       - "ADAGUC_SERVER_PORT=8080"
       - "ADAGUC_FORK_ENABLE=TRUE"
       - "ADAGUC_STYLESHEET_ENABLE=TRUE"
-      - "ADAGUC_CHUNK_CACHE_MB=128" # NetCDF chunk cache per variable, see doc/EnvironmentVariablesAndExitCodes.md
     env_file:
       - .env
     restart: unless-stopped
@@ -134,8 +133,8 @@ services:
       - "SSL_DOMAINS=${EXTERNALADDRESS}"
       - "EXTERNAL_HOSTNAME=${EXTERNALADDRESS}"
     volumes:
-      - /etc/letsencrypt
-      - /cert
+      - nginx-letsencrypt:/etc/letsencrypt
+      - nginx-cert:/cert
     restart: unless-stopped
     logging:
       driver: "json-file"
@@ -171,6 +170,8 @@ services:
       - adaguc-network
 volumes:
   adaguc-server-compose-adagucdb-pg17:
+  nginx-letsencrypt:
+  nginx-cert:
 networks:
   adaguc-network:
 #Run

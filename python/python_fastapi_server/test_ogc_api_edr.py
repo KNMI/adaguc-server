@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 import os
@@ -8,17 +7,12 @@ from urllib.parse import urlencode, urlsplit
 import netCDF4
 import numpy as np
 import pytest
-from pyproj import CRS, Transformer
+from pyproj import CRS
 from adaguc.AdagucTestTools import AdagucTestTools
-from fastapi import Response
 from fastapi.testclient import TestClient
 
 from main import app
-from routers import edr_cube
-from routers.edr_cube import convert_in_process, get_conversion_processes, make_conversion_pool
 from routers.netcdf_to_covjson import get_epsg_axis_order
-from routers.utils.edr_exception import EdrException
-from routers.utils.edr_utils import normalize_vertical_selection
 from routers.utils.native_grid import (
     cellsize_to_step,
     get_collection_native_crs_details,
@@ -717,29 +711,19 @@ def test_trace_timings_header(client: TestClient):
         assert len(metadata_trace_headers) == 1
         assert metadata_trace_headers[0] != ""
 
-        # Cube with two parameters that adaguc-server returns in one file makes one internal adaguc
-        # data call for both, alongside the single getmetadata call cube makes regardless of the
-        # number of parameters.
+        # Cube with two parameters makes two internal adaguc data calls, one per parameter,
+        # so both of their headers are expected to be propagated, alongside the single
+        # getmetadata call cube makes regardless of the number of parameters.
         resp = client.get(
             "/edr/collections/testcollection.testcollection/cube?bbox=5.5,52.5,7.5,53.5&datetime=2024-06-01T01:00:00Z&parameter-name=testdata,testdata2&z=30"
         )
         assert resp.status_code == 200
         trace_headers = resp.headers.get_list("x-trace-timings")
-        assert len(trace_headers) == 1
+        assert len(trace_headers) == 2
         assert all(h != "" for h in trace_headers)
         metadata_trace_headers = resp.headers.get_list("x-trace-timings-metadata")
         assert len(metadata_trace_headers) == 1
         assert metadata_trace_headers[0] != ""
-
-        # Cube with two parameters of the same variable, the wind speed in two units, makes two
-        # internal adaguc data calls, one per parameter: both of their headers are propagated.
-        resp = client.get(
-            "/edr/collections/adaguc.tests.arcus_uwcw.hagl_member/cube?bbox=4,51,7,53&resolution-x=2&resolution-y=2&parameter-name=wind_speed_hagl_kts,wind_speed_hagl_ms"
-        )
-        assert resp.status_code == 200
-        trace_headers = resp.headers.get_list("x-trace-timings")
-        assert len(trace_headers) == 2
-        assert all(h != "" for h in trace_headers)
 
         # Collection-by-id makes two getmetadata calls in a row (once to find the latest
         # instance, once more with that instance), so two metadata headers are expected.
@@ -959,7 +943,7 @@ def test_position_brotli_encoding(client: TestClient):
         headers={"Accept-Encoding": "br"},
     )
     assert resp.status_code == 200
-    assert resp.headers["content-type"] == "application/vnd.cov+json"
+    assert resp.headers["content-type"] == "application/prs.coverage+json"
     assert resp.headers["content-encoding"] == "br"
     assert resp.json()["type"] == "CoverageCollection"
 
@@ -1481,48 +1465,6 @@ def test_native_crs_is_only_for_cube_queries(client: TestClient):
     assert client.get(rotated + "/position", params=position | {"crs": "CRS84"}).json() == client.get(rotated + "/position", params=position).json()
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [(None, 2), ("", 2), ("4", 4), ("1", 1), (" 3 ", 3), ("0", 2), ("-1", 2), ("two", 2), ("1.5", 2)],
-)
-def test_cube_conversion_processes(monkeypatch, value, expected):
-    """ADAGUC_EDR_CONVERSION_PROCESSES is a whole number of at least 1; anything else gives the default instead of an error"""
-    if value is None:
-        monkeypatch.delenv("ADAGUC_EDR_CONVERSION_PROCESSES", raising=False)
-    else:
-        monkeypatch.setenv("ADAGUC_EDR_CONVERSION_PROCESSES", value)
-    assert get_conversion_processes() == expected
-
-
-def test_cube_conversion_pool_uses_a_fork_server():
-    """The conversion processes are not forked from the server process, which has threads, on any Python version"""
-    pool = make_conversion_pool()
-    try:
-        assert pool._mp_context.get_start_method() == "forkserver"  # pylint: disable=protected-access
-        assert pool.submit(int, "7").result(timeout=60) == 7
-    finally:
-        pool.shutdown()
-
-
-def test_cube_conversion_process_that_died_gives_500(monkeypatch):
-    """
-    A conversion process that died, for example killed for using too much memory, gives a 500 and not a 400: the request
-    was valid. The pool is made again for the next request.
-    """
-    pool = make_conversion_pool()
-    try:
-        assert pool.submit(int, "7").result(timeout=60) == 7
-        for process in list(pool._processes.values()):  # pylint: disable=protected-access
-            process.kill()
-        monkeypatch.setattr(edr_cube, "_conversion_pool", pool)
-        with pytest.raises(EdrException) as error:
-            asyncio.run(convert_in_process([], {}, {}, {}))
-        assert error.value.status_code == 500
-        assert edr_cube._conversion_pool is None  # pylint: disable=protected-access
-    finally:
-        pool.shutdown()
-
-
 def test_cube_native_grid_cellsize():
     """resolution_x/resolution_y with crs=native: a cell size in native units, rounded to a whole number of native cells"""
     assert cellsize_to_step(None, 0.11) is None
@@ -1689,18 +1631,6 @@ def test_cube_resolution_positions_epsg4326(client: TestClient):
     assert len(axes["x"]["values"]) == 12 and len(axes["y"]["values"]) == 8
 
 
-def test_cube_coordinates_have_no_storage_noise(client: TestClient):
-    """The coordinates of the axes are written with the digits they have, like -13.35 instead of -13.350000000000001"""
-    for url in (ROTATED_POLE_CUBE_URL, ROTATED_POLE_NATIVE_CUBE_URL):
-        resp = client.get(url)
-        assert resp.status_code == 200, resp.text
-        axes = resp.json()["domain"]["axes"]
-        for axis in ("x", "y"):
-            assert len(axes[axis]["values"]) > 1
-            for value in axes[axis]["values"]:
-                assert float(f"{value:.12g}") == value
-
-
 def test_cube_native_grid_resolution_one_position(client: TestClient):
     """resolution-x=1&resolution-y=1 with crs=native returns one native cell: the middle cell of the grid, not a resampled grid"""
     collection = client.get(ROTATED_POLE_COLLECTION_URL).json()
@@ -1862,329 +1792,3 @@ def test_queries_refuse_other_crs(client: TestClient, crs: str):
     assert resp.status_code == 400
     assert client.get(ROTATED_POLE_CUBE_URL + "&" + urlencode({"crs": crs})).status_code == 400
     assert client.get(TRAJECTORY_URL, params=TRAJECTORY_PARAMS | {"crs": crs}).status_code == 400
-
-
-def test_cube_layers_that_share_a_variable_keep_their_own_name_and_units(client: TestClient):
-    """
-    Layers of the same variable, here wind speed in knots and in m/s: the range and the parameter have the name of the
-    requested parameter, and the units of its values. Before, both were returned under the name of another layer of
-    that variable, with unit "unknown".
-    """
-    url = "/edr/collections/adaguc.tests.arcus_uwcw.hagl_member/cube?bbox=4,51,7,53&resolution-x=2&resolution-y=2&parameter-name="
-    for parameter, unit in (("wind_speed_hagl_kts", "kts"), ("wind_speed_hagl_ms", "m/s")):
-        resp = client.get(url + parameter)
-        assert resp.status_code == 200, resp.text
-        coverage = resp.json()
-        assert list(coverage["ranges"]) == [parameter]
-        assert coverage["parameters"][parameter]["unit"]["symbol"]["value"] == unit
-
-    resp = client.get(url + "wind_speed_hagl_kts,wind_speed_hagl_ms")
-    assert resp.status_code == 200, resp.text
-    coverages = {name: coverage for coverage in resp.json()["coverages"] for name in coverage["ranges"]}
-    assert sorted(coverages) == ["wind_speed_hagl_kts", "wind_speed_hagl_ms"]
-    knots = np.array(coverages["wind_speed_hagl_kts"]["ranges"]["wind_speed_hagl_kts"]["values"], dtype=float)
-    metres_per_second = np.array(coverages["wind_speed_hagl_ms"]["ranges"]["wind_speed_hagl_ms"]["values"], dtype=float)
-    assert np.allclose(knots, metres_per_second * 3600 / 1852, rtol=1e-5)
-
-
-@pytest.mark.parametrize("crs", ["", "&crs=native&bbox=-1,-3,1,-1"])
-def test_cube_layer_with_more_than_one_variable(client: TestClient, crs):
-    """
-    A layer with more than one variable, here wind components: a coverage for each variable, named
-    "<parameter>.<variable>" as in position queries, each with its own units. Before, this was an internal server error.
-    """
-    url = "/edr/collections/adaguc_tests_uwcwdini_windcomponents/cube?parameter-name=wind-hagl&bbox=4,51,7,53&resolution-x=2&resolution-y=2"
-    resp = client.get(url + crs)
-    assert resp.status_code == 200, resp.text
-    coverages = {name: coverage for coverage in resp.json()["coverages"] for name in coverage["ranges"]}
-    assert {"wind-hagl.speed_component", "wind-hagl.direction_component"} <= set(coverages)
-    assert all(name.startswith("wind-hagl.") for name in coverages)
-    for name, unit in (("wind-hagl.speed_component", "kts"), ("wind-hagl.direction_component", "degrees")):
-        coverage = coverages[name]
-        # Every coverage has its own range and parameter only
-        assert list(coverage["ranges"]) == [name] and list(coverage["parameters"]) == [name]
-        assert coverage["parameters"][name]["unit"]["symbol"]["value"] == unit
-        values = coverage["ranges"][name]["values"]
-        assert len(values) == int(np.prod(coverage["ranges"][name]["shape"])) and any(value is not None for value in values)
-
-
-def test_cube_references_every_axis(client: TestClient):
-    """CoverageJSON requires a reference system for the x, y, z and t axes: also the vertical axis has one, and only the axes that exist"""
-    resp = client.get(
-        "/edr/collections/testcollection.testcollection/cube?bbox=5.5,52.5,6.5,53.5&datetime=2024-06-01T01:00:00Z&parameter-name=testdata&z=40"
-    )
-    assert resp.status_code == 200, resp.text
-    domain = resp.json()["domain"]
-    referenced = {coordinate: connection["system"] for connection in domain["referencing"] for coordinate in connection["coordinates"]}
-    assert set(referenced) == set(domain["axes"]) == {"x", "y", "z", "t"}
-    assert referenced["z"] == {"type": "VerticalCRS", "description": {"en": "height"}}
-    assert referenced["t"]["type"] == "TemporalRS" and referenced["x"]["type"] == "GeographicCRS"
-    # The units of the values, as in the collection metadata
-    collection = client.get("/edr/collections/testcollection.testcollection").json()
-    unit = collection["parameter_names"]["testdata"]["unit"]["symbol"]["value"]
-    assert unit != "unknown" and resp.json()["parameters"]["testdata"]["unit"]["symbol"]["value"] == unit
-
-
-def test_cube_values_are_where_the_axes_say(client: TestClient):
-    """
-    A cube of more than one time step and more than one level: the range has the axes t, z, y, x, with x last and y
-    second to last, and every value is at the place that those axes give it. The values of this file tell their level
-    and time: level index * 100000 + time index * 10000 + ..., as the cube of one level and one time step shows.
-    Before, the range said z, t, y, x while the values were in the order t, z, y, x.
-    """
-    url = "/edr/collections/testcollection.testcollection/cube?bbox=5.5,52.5,7.5,53.5&parameter-name=testdata"
-    resp = client.get(url + "&datetime=2024-06-01T01:00:00Z/2024-06-01T02:00:00Z&z=*")
-    assert resp.status_code == 200, resp.text
-    assert resp.headers["content-type"] == "application/vnd.cov+json"
-    coverage = resp.json()
-    testdata = coverage["ranges"]["testdata"]
-    assert testdata["axisNames"] == ["t", "z", "y", "x"]
-    assert testdata["shape"] == [2, 4, 1, 2]
-    values = np.array(testdata["values"]).reshape(testdata["shape"])
-    levels, times = coverage["domain"]["axes"]["z"]["values"], coverage["domain"]["axes"]["t"]["values"]
-    assert levels == [10, 20, 30, 40] and times == ["2024-06-01T01:00:00Z", "2024-06-01T02:00:00Z"]
-    for time_index, time in enumerate(times):
-        for level_index, level in enumerate(levels):
-            # The same values as a cube of this one level and time step
-            single = client.get(url + f"&datetime={time}&z={level:g}").json()
-            assert single["ranges"]["testdata"]["axisNames"] == ["t", "z", "y", "x"]
-            assert values[time_index, level_index].ravel().tolist() == single["ranges"]["testdata"]["values"]
-            assert values[time_index, level_index, 0, 0] == level_index * 100000 + time_index * 10000 + 101
-
-
-@pytest.mark.parametrize(
-    ("z", "expected"),
-    [
-        ("40", "40"),
-        ("40.0", "40"),  # as a response gives the level
-        ("4e1", "40"),
-        ("10.0,20.00", "10,20"),  # a list
-        ("10.0/30.0", "10/30"),  # a range
-        ("5.0/35.0", "5/35"),  # whole numbers that are not a level
-        ("R2/10.0/10.0", "R2/10/10"),  # a recurring interval
-        ("0.50", "0.5"),  # written as the level
-        ("0.25", "0.25"),  # not a level and not a whole number: as it is
-        ("*", "*"),
-        ("surface", "surface"),
-        ("nan", "nan"),
-    ],
-)
-def test_normalize_vertical_selection(z, expected):
-    """Numbers in the z parameter are written as the levels of the layer, so 10.0 selects the level 10"""
-    assert normalize_vertical_selection(z, ["0.5", "10", "20", "30", "40", "surface"]) == expected
-
-
-@pytest.mark.parametrize("query", ["cube?bbox=5.5,52.5,6.5,53.5", "position?coords=POINT(6 53)", "trajectory?coords=LINESTRING(5.1 52.1,8.1 52.1)"])
-@pytest.mark.parametrize(("z", "same_as"), [("40.0", "40"), ("4e1", "40"), ("10.0,20.0", "10,20"), ("10.0/30.0", "10/30")])
-def test_z_as_a_response_gives_it(client: TestClient, query, z, same_as):
-    """
-    A response gives a level as a number, like 40.0. Asking for z=40.0 gives the same as z=40, for one level, a list and
-    a range, in cube, position and trajectory queries. Before, z=40.0 was refused, as the level is 40.
-    """
-    url = f"/edr/collections/testcollection.testcollection/{query}&datetime=2024-06-01T01:00:00Z&parameter-name=testdata&z="
-    expected = client.get(url + same_as)
-    assert expected.status_code == 200, expected.text
-    resp = client.get(url + z)
-    assert resp.status_code == 200, resp.text
-    assert resp.json() == expected.json()
-    # The response has the levels that were asked for
-    coverages = resp.json().get("coverages", [resp.json()])
-    levels = {level for coverage in coverages for level in coverage["domain"]["axes"]["z"]["values"]}
-    assert levels == {"40": {40}, "10,20": {10, 20}, "10/30": {10, 20, 30}}[same_as]
-
-
-def test_z_that_is_not_a_level(client: TestClient):
-    """A level that the layer does not have is still refused"""
-    url = "/edr/collections/testcollection.testcollection/cube?bbox=5.5,52.5,6.5,53.5&datetime=2024-06-01T01:00:00Z&parameter-name=testdata&z="
-    assert client.get(url + "45.0").status_code == 400
-
-
-def sounding_profiles(body: dict) -> dict:
-    """{(parameter, time): (levels, values)} of a position or cube response of one location"""
-    profiles = {}
-    for coverage in body.get("coverages", [body]):
-        axes = coverage["domain"]["axes"]
-        for name, array in coverage["ranges"].items():
-            names, shape = array["axisNames"], array["shape"]
-            values = np.array(array["values"], dtype=float).reshape(shape)
-            # Time first, then the levels; the other axes have one value
-            order = [names.index("t"), names.index("z")] + [axis for axis, axis_name in enumerate(names) if axis_name not in ("t", "z")]
-            values = values.transpose(order).reshape(shape[names.index("t")], shape[names.index("z")])
-            for index, time_value in enumerate(axes["t"]["values"]):
-                profiles[(name, time_value)] = (axes["z"]["values"], values[index].tolist())
-    return profiles
-
-
-@pytest.mark.parametrize(("lon", "lat"), [(6.0, 53.0), (5.2, 52.0), (7.2, 53.4)])
-def test_sounding_by_cube_is_the_sounding_by_position(client: TestClient, lon, lat):
-    """
-    A sounding, all levels of some time steps at one location, by a position query and by a cube query of one position
-    at that location: the same levels, time steps and values. Position gives a coverage for every time step with the
-    axes z and t, cube gives one coverage with the axes t, z, y and x.
-    """
-    common = "&datetime=2024-06-01T01:00:00Z/2024-06-01T03:00:00Z&parameter-name=testdata,testdata2&z=*"
-    position = client.get(f"/edr/collections/testcollection.testcollection/position?coords=POINT({lon} {lat})" + common)
-    half = 0.0005
-    cube = client.get(
-        f"/edr/collections/testcollection.testcollection/cube?bbox={lon - half},{lat - half},{lon + half},{lat + half}&resolution-x=1&resolution-y=1" + common
-    )
-    assert position.status_code == 200, position.text
-    assert cube.status_code == 200, cube.text
-    by_position, by_cube = sounding_profiles(position.json()), sounding_profiles(cube.json())
-    assert len(by_position) == 6 and {name for name, _ in by_position} == {"testdata", "testdata2"}
-    assert {len(levels) for levels, _ in by_position.values()} == {3, 4}
-    assert by_cube == by_position
-
-
-@pytest.mark.parametrize("orientation", ["xasc_yasc", "xasc_ydesc", "xdesc_yasc", "xdesc_ydesc"])
-def test_cube_of_a_part_of_the_grid(client: TestClient, orientation):
-    """
-    A cube of a small part of the grid: adaguc-server then reads only that part of the file, not the whole grid. The
-    cells and their values are those of the grid, whatever the order in which x and y are stored. Every cell of these
-    files holds row * 100 + column, see data/datasets/native_grid_orientation.
-    """
-    url = f"/edr/collections/adaguc.tests.native_grid_orientation.{orientation}"
-    parameter = f"cell_{orientation}"
-    with netCDF4.Dataset(os.path.join(os.environ["ADAGUC_PATH"], "data", "datasets", "native_grid_orientation", f"{orientation}.nc")) as source:
-        grid_x, grid_y = np.sort(source.variables["x"][:]), np.sort(source.variables["y"][:])
-    columns, rows = list(range(9, 13)), list(range(15, 19))
-    assert len(grid_x) > 3 * len(columns) and len(grid_y) > 3 * len(rows)
-
-    # crs=native: a bbox inside 4 x 4 cells
-    bbox = (grid_x[columns[0]] - 0.05, grid_y[rows[0]] - 0.05, grid_x[columns[-1]] + 0.05, grid_y[rows[-1]] + 0.05)
-    resp = client.get(url + f"/cube?parameter-name={parameter}&crs=native&bbox=" + ",".join(repr(float(value)) for value in bbox))
-    assert resp.status_code == 200, resp.text
-    coverage = resp.json()
-    x, y = coverage["domain"]["axes"]["x"]["values"], coverage["domain"]["axes"]["y"]["values"]
-    assert sorted(x) == pytest.approx(grid_x[columns]) and sorted(y) == pytest.approx(grid_y[rows])
-    values = np.array(coverage["ranges"][parameter]["values"], dtype=float).reshape(len(y), len(x))
-    for j, y_value in enumerate(y):
-        for i, x_value in enumerate(x):
-            row, column = int(np.argmin(np.abs(grid_y - y_value))), int(np.argmin(np.abs(grid_x - x_value)))
-            assert values[j, i] == row * 100 + column
-
-    # EPSG:4326: one position, at the centre of a cell
-    collection = client.get(url).json()
-    native = next(d for d in collection["data_queries"]["cube"]["link"]["variables"]["crs_details"] if d["crs"] == "native")
-    row, column = 16, 10
-    lon, lat = Transformer.from_crs(CRS.from_wkt(native["wkt"]), "EPSG:4326", always_xy=True).transform(grid_x[column], grid_y[row])
-    resp = client.get(url + f"/cube?parameter-name={parameter}&bbox={lon - 0.001},{lat - 0.001},{lon + 0.001},{lat + 0.001}&resolution-x=1&resolution-y=1")
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["ranges"][parameter]["values"] == [row * 100 + column]
-
-
-def test_cube_groups_the_parameters_that_can_share_a_file():
-    """
-    A cube asks adaguc-server for the parameters with the same grid, times and levels in one WCS request, which opens
-    their files once. Not together: parameters with another request, a layer with more than one variable, and layers
-    of the same variable.
-    """
-    variables = {"t": ["ta"], "p": ["pa"], "td": ["tda"], "wind": ["u", "v"], "t_fahrenheit": ["ta"], "p_other_level": ["pb"], "t2m": ["t2"]}
-    collection_metadata = {name: {"layer": {"variables": [{"variableName": variable} for variable in names]}} for name, names in variables.items()}
-    same = {"dataset": "model", "bbox": "0,50,10,60", "time": "*", "elevation": "*"}
-    queries = {
-        "t": same,
-        "p": dict(same),
-        "wind": dict(same),
-        "t_fahrenheit": dict(same),
-        "p_other_level": same | {"elevation": "500"},
-        "td": dict(same),
-        "t2m": same | {"elevation": "500"},
-    }
-    assert edr_cube.group_parameters(queries, collection_metadata) == [["t", "p", "td"], ["wind"], ["t_fahrenheit"], ["p_other_level", "t2m"]]
-    # One parameter, and a parameter without metadata of its variables
-    assert edr_cube.group_parameters({"t": same}, collection_metadata) == [["t"]]
-    assert edr_cube.group_parameters({"unknown": same, "t": same, "p": same}, collection_metadata) == [["unknown"], ["t", "p"]]
-
-
-def test_cube_asks_for_each_parameter_when_they_cannot_be_in_one_file(monkeypatch):
-    """
-    When adaguc-server cannot put the parameters of a group in one file, the cube asks for each of them on its own. A
-    parameter without data is left out, as before.
-    """
-    netcdf = b"\x89HDF\r\n\x1a\n"
-    requested = []
-
-    async def call_adaguc(url):
-        coverage = dict(term.split("=") for term in url.decode().split("&"))["coverage"]
-        requested.append(coverage)
-        if "%2C" in coverage:
-            return 0, b"Content of an error message", {}
-        if coverage == "p":
-            return 1, b"no data", {}
-        return 0, netcdf + coverage.encode(), {}
-
-    monkeypatch.setattr(edr_cube, "call_adaguc", call_adaguc)
-    collection_metadata = {name: {"layer": {"variables": [{"variableName": name + "_variable"}]}} for name in ("t", "p", "td")}
-    queries = {name: {"dataset": "model"} for name in ("t", "p", "td")}
-    responses, status = asyncio.run(edr_cube.get_coverages(queries, collection_metadata, Response()))
-    assert requested == ["t%2Cp%2Ctd", "t", "p", "td"]
-    assert responses == [(["t"], netcdf + b"t"), (["td"], netcdf + b"td")]
-    assert status == 0
-
-    # In one file: one request
-    async def call_adaguc_together(url):
-        requested.append(dict(term.split("=") for term in url.decode().split("&"))["coverage"])
-        return 0, netcdf, {}
-
-    requested.clear()
-    monkeypatch.setattr(edr_cube, "call_adaguc", call_adaguc_together)
-    responses, status = asyncio.run(edr_cube.get_coverages(queries, collection_metadata, Response()))
-    assert requested == ["t%2Cp%2Ctd"]
-    assert responses == [(["t", "p", "td"], netcdf)]
-
-
-def test_cube_max_cells(client: TestClient, monkeypatch):
-    """
-    ADAGUC_EDR_CUBE_MAX_CELLS is the largest number of values that a cube query returns for a parameter: its positions
-    in x times those in y, for every time step and level. A cube with more gives HTTP 413 with a message that tells what
-    was asked for and what the limit is, as OGC API EDR asks. adaguc-server refuses such a cube before it reads data.
-    """
-    cube = "/edr/collections/testcollection.testcollection/cube?bbox=5.5,52.5,7.5,53.5&datetime=2024-06-01T01:00:00Z&resolution-x=4&resolution-y=3"
-    one_level = cube + "&parameter-name=testdata&z=30"
-
-    # 4 x 3 positions of one time step and level: 12 values
-    monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", "12")
-    resp = client.get(one_level)
-    assert resp.status_code == 200, resp.text
-    assert len(resp.json()["ranges"]["testdata"]["values"]) == 12
-
-    monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", "11")
-    resp = client.get(one_level)
-    assert resp.status_code == 413, resp.text
-    assert resp.json() == {
-        "code": "413",
-        "description": "The cube of parameter testdata has 12 values: 4 x 3 positions for 1 time steps, levels or other dimension values. "
-        "That is more than the maximum of 11 values for a parameter of a cube query. "
-        "Ask for a smaller bbox, for fewer time steps or levels, or for fewer positions with resolution-x and resolution-y.",
-    }
-
-    # The limit is for each parameter, also for parameters that adaguc-server returns in one file: testdata has 4 levels
-    # here and testdata2 has 3, so 48 and 36 values
-    all_levels = cube + "&parameter-name=testdata,testdata2&z=*"
-    monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", "48")
-    resp = client.get(all_levels)
-    assert resp.status_code == 200, resp.text
-    assert [len(coverage["ranges"][name]["values"]) for coverage, name in zip(resp.json()["coverages"], ("testdata", "testdata2"))] == [48, 36]
-    monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", "47")
-    resp = client.get(all_levels)
-    assert resp.status_code == 413, resp.text
-    assert resp.json()["description"].startswith("The cube of parameter testdata has 48 values: 4 x 3 positions for 4 time steps")
-
-    # Not set, or not a whole number of at least 1: no limit
-    for value in ("", "0", "-5", "many", "1.5"):
-        monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", value)
-        assert edr_cube.get_max_cells() is None
-        assert client.get(one_level).status_code == 200
-    monkeypatch.delenv("ADAGUC_EDR_CUBE_MAX_CELLS")
-    assert edr_cube.get_max_cells() is None
-    monkeypatch.setenv("ADAGUC_EDR_CUBE_MAX_CELLS", " 1000000 ")
-    assert edr_cube.get_max_cells() == 1000000
-
-
-def test_openapi_describes_the_413_of_a_cube(client: TestClient):
-    """The OpenAPI document has the 413 of a cube above ADAGUC_EDR_CUBE_MAX_CELLS, for the cube queries only"""
-    api = client.get("/edr/openapi.json").json()
-    for path, path_item in api["paths"].items():
-        for operation in path_item.values():
-            assert ("413" in operation["responses"]) == path.endswith("/cube"), path

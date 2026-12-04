@@ -95,8 +95,7 @@ class TestWMSTiling(unittest.TestCase):
 
     def test_WMSGetMap_testdatanc_tiling_optimizeextent(self):
         """
-        Tiling with optimizeextent="true" in the TileSettings: only the part of the grid that a tile needs is read.
-        The map made of those tiles is the same as the map made of the tiles of test_WMSGetMap_testdatanc_tiling.
+        Tiling with optimizeextent="true" gives the same map as test_WMSGetMap_testdatanc_tiling.
         """
         AdagucTestTools().cleanTempDir()
         config = ADAGUC_PATH + "/data/config/adaguc.tests.dataset.xml," + ADAGUC_PATH + "/data/config/datasets/adaguc.testtiling.optimizeextent.xml"

@@ -155,12 +155,7 @@ class TestContour:
 
     def test_contour_of_data_without_fillvalue(self):
         """
-        A variable without a _FillValue attribute has no nodata value: every value is data, also 0. The nodata value was
-        not set to anything then, and contour drawing compared with it: when it happened to be 0, the cells with value 0
-        counted as cells without data, and no contour line was drawn. That gave an empty image for some requests and the
-        contour lines for others. The data of this file is 0, with text written in it in other values.
-
-        The request is sent several times: each one must give the same image.
+        Data without a _FillValue has no nodata value: cells with value 0 are data, and every request gives the same image.
         """
         env = make_adaguc_env("adaguc.tests.cacheheader.xml", self.testresultspath, self.expectedoutputsspath)
         update_db(env)
@@ -186,13 +181,7 @@ class TestContour:
     )
     def test_contour_of_a_flat_field_at_a_contour_level(self, layer: str, style: str):
         """
-        Air pressure at a model level high in the atmosphere is the same over a large area: here exactly 237.0 hPa, which
-        is a contour level of a style with a line every hPa. Such an area has no contour lines. Between four cells with
-        the same value, the interpolated value was that value with a rounding error, a little above it for one pixel and
-        a little below it for the next: that gave small dashes and loops of the 237 hPa line all over the area.
-
-        In the south east the pressure goes down to 233 hPa, with the lines of 236, 235 and 234 hPa. See
-        data/datasets/contour_plateau.
+        A flat area of exactly 237.0 hPa, which is a contour level, has no contour lines. See data/datasets/contour_plateau.
         """
         env = make_adaguc_env("adaguc.tests.contourplateau.xml", self.testresultspath, self.expectedoutputsspath)
         update_db(env)

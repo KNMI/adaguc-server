@@ -1,11 +1,5 @@
-// Tests of gdwFindPixelExtent, which finds the part of a source grid that a destination grid needs, so that only that part is read.
-// The extent that it gives must hold every source cell that the destination grid uses, and should not be much larger.
-//
-// The source cells that are used are found here in another way: every pixel centre of the destination grid is projected to the
-// source grid, one by one. gdwFindPixelExtent itself looks at a sample of positions only.
-//
-// These tests are part of testadagucserver. To run them do in the ./bin folder of adaguc-server:
-// cmake --build . --target testadagucserver -j 10 -- && ctest --verbose -R testadagucserver
+// Tests of gdwFindPixelExtent: the extent must hold every source cell that the destination grid uses. Those cells are found here by
+// projecting every pixel centre of the destination grid to the source grid.
 
 #include "CppUnitLite/TestHarness.h"
 #include "CImageWarper.h"
@@ -26,8 +20,7 @@ namespace {
   const char *POLAR_STEREOGRAPHIC = "+proj=stere +lat_0=90 +lon_0=0 +lat_ts=60 +a=6378137 +b=6356752 +x_0=0 +y_0=0";
   const char *GEOSTATIONARY = "+proj=geos +lon_0=0 +h=35785831 +a=6378169 +b=6356583.8 +sweep=y +units=m +no_defs";
 
-  // A grid: its projection, the outer edges of its cells and its number of cells. `top` is the edge of the first row, so a grid
-  // that is stored from south to north has its top below its bottom; the same for a grid that is stored from east to west.
+  // The outer edges of the cells of a grid. `top` is the edge of the first row and `left` of the first column.
   struct TestGrid {
     std::string crs;
     double left, bottom, right, top;
@@ -199,8 +192,6 @@ TEST(gdwFindPixelExtent, largerThanOrOutsideTheSourceGrid) {
   CHECK(isEmpty(outside));
 }
 
-// Positions of the destination grid that have no place in the projection of the source grid, or one that is very far away
-
 // The whole world for a satellite that sees one side of it: the disk is used up to its edge
 TEST(gdwFindPixelExtent, wholeWorldForASatellite) { CHECK_EQUAL(std::string(""), holdsTheCellsThatAreUsed(findExtent(DISK, {LONLAT, -180, -90, 180, 90, 720, 360}))); }
 
@@ -219,8 +210,7 @@ TEST(gdwFindPixelExtent, southPoleForAGridAroundTheNorthPole) { CHECK_EQUAL(std:
 
 TEST(gdwFindPixelExtent, southPoleForASmallGrid) { CHECK_EQUAL(std::string(""), holdsTheCellsThatAreUsed(findExtent(RADAR, {LONLAT, -180, -90, 180, 90, 720, 360}))); }
 
-// Far to the south for a grid around the north pole: the positions are very far away in its projection, but they have a place
-// there. Nothing of the grid is needed, and nothing is read.
+// Far to the south for a grid around the north pole: very far away in its projection, so nothing of the grid is needed
 TEST(gdwFindPixelExtent, veryFarAway) {
   ExtentResult result = findExtent(ARCTIC, {LONLAT, 0, -89, 90, -80, 90, 100});
   CHECK_EQUAL(std::string(""), holdsTheCellsThatAreUsed(result));
@@ -235,8 +225,7 @@ TEST(gdwFindPixelExtent, withAPositionWithoutAPlace) {
   CHECK(isTheWholeGrid(result) || isEmpty(result));
 }
 
-// The date line: both ends of a grid of the world are used. Mercator from 170 degrees east to 170 degrees west, as a map that is
-// panned across the date line asks for.
+// Mercator from 170 degrees east to 170 degrees west: both ends of a grid of the world are used
 TEST(gdwFindPixelExtent, mercatorAcrossTheDateLine) {
   CHECK_EQUAL(std::string(""), holdsTheCellsThatAreUsed(findExtent(WORLD, {MERCATOR, 18924313, 4000000, 21150702, 6000000, 400, 360})));
 }
@@ -244,8 +233,7 @@ TEST(gdwFindPixelExtent, mercatorAcrossTheDateLine) {
 // Longitudes above 180 degrees for a grid around the north pole: 170 east to 170 west there too
 TEST(gdwFindPixelExtent, longitudesAbove180) { CHECK_EQUAL(std::string(""), holdsTheCellsThatAreUsed(findExtent(ARCTIC, {LONLAT, 170, 60, 190, 80, 200, 200}))); }
 
-// A source grid in longitude and latitude from 0 to 360 degrees: a longitude of the western hemisphere is found below 0, while
-// it is in the second half of the grid. The whole width is taken, for every part of the world.
+// A source grid in longitude and latitude from 0 to 360 degrees: the whole width is taken
 TEST(gdwFindPixelExtent, sourceGridFrom0To360) {
   const TestGrid world360 = {LONLAT, 0, -90, 360, 90, 1440, 720};
   for (const TestGrid &destination : {TestGrid{LONLAT, -100, 30, -90, 40, 100, 100}, TestGrid{LONLAT, 3, 50, 8, 54, 100, 100}, TestGrid{MERCATOR, -11131949, 3503549, -10018754, 4865942, 256, 256}}) {

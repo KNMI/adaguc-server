@@ -165,7 +165,11 @@ int CConvertADAGUCPoint::convertADAGUCPointHeader(CDFObject *cdfObject) {
   for (auto *var: cdfObject->variables) {
     std::string varName = var->name;
     if (var->isDimension == false) {
-      if (std::find(variablesNotToConvert.begin(), variablesNotToConvert.end(), varName) == variablesNotToConvert.end()) {
+      // A scalar, such as a char variable that only carries attributes, has no value per station.
+      const bool isScalar = var->dimensionlinks.empty();
+      // Char variables are read as strings from a (station, string length) array: other char shapes can not be read.
+      const bool isUnreadableChar = var->nativeType == CDF_CHAR && var->dimensionlinks.size() != 2;
+      if (!isScalar && !isUnreadableChar && std::find(variablesNotToConvert.begin(), variablesNotToConvert.end(), varName) == variablesNotToConvert.end()) {
         varsToConvert.push_back(varName);
       } else {
         var->setAttributeText("ADAGUC_SKIP", "true");
@@ -221,18 +225,21 @@ int CConvertADAGUCPoint::convertADAGUCPointData(CDataSource *dataSource, int mod
 
   // Read original data first
 
-  size_t numDims = pointVar[0]->dimensionlinks.size();
-  std::vector<size_t> start(numDims);
-  std::vector<size_t> count(numDims);
-  std::vector<ptrdiff_t> stride(numDims);
+  std::vector<size_t> start;
+  std::vector<size_t> count;
+  std::vector<ptrdiff_t> stride;
 
   /*
    * There is always a station dimension, we wish to read all stations and for the other dimensions just one: count=1;
    *
    * Therefore we need to know what the station dimension index is. Finds it for `variable` (owned by
-   * `ownerCdfObject`), fills start/count/stride accordingly, and returns the station dimension's size.
+   * `ownerCdfObject`), sizes and fills start/count/stride for its dimensions, and returns the station dimension's size.
    */
   auto setStationDimensionIndices = [&](const CDF::Variable *variable, CDFObject *ownerCdfObject) -> size_t {
+    const size_t numDims = variable->dimensionlinks.size();
+    start.assign(numDims, 0);
+    count.assign(numDims, 1);
+    stride.assign(numDims, 1);
     int stationDimIndex = -1;
     for (size_t j = 0; j < variable->dimensionlinks.size(); j++) {
       if (variable->dimensionlinks[j]->name == "station" || ownerCdfObject->getVariableNE(variable->dimensionlinks[j]->name.c_str()) == NULL) {
@@ -287,7 +294,13 @@ int CConvertADAGUCPoint::convertADAGUCPointData(CDataSource *dataSource, int mod
       }
     } else {
       if (variable->nativeType == CDF_CHAR) {
-        // Compatibilty function for LCW data, reading strings stored as fixed arrays of CDF_CHAR
+        // Compatibilty function for LCW data, reading strings stored as fixed arrays of CDF_CHAR: (station, string length).
+        // A char variable with another shape, such as a scalar that only carries attributes, holds no value per station.
+        if (variable->dimensionlinks.size() != 2) {
+          CDBError("Variable [%s] is of type char, but not a (station, string length) array: it has %zu dimensions", variable->name.c_str(),
+                   variable->dimensionlinks.size());
+          return false;
+        }
         start[1] = 0;
         count[1] = variable->dimensionlinks[1]->getSize();
         std::vector<std::string> data(count[0]);
