@@ -37,7 +37,7 @@ With `mode="grid"` the same files are read as grids:
 -   `image1.image_data` - The number of discharges per 1x1 km pixel
 -   `image2.image_data` - The number of ground and return strokes (cloud to ground) per 1x1 km pixel
 
-Layers with flashes and layers with grids of the same files can be combined in one request. Autowms (`source=`) lists both.
+Layers with events and layers with grids of the same files can be combined in one request. Autowms (`source=`) lists both.
 
 ```xml
 <Layer type="database">

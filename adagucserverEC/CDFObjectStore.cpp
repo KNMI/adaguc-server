@@ -55,7 +55,7 @@ CDFObjectStore *_cdfObjectStore = nullptr;
 bool EXTRACT_HDF_NC_VERBOSE = false;
 
 /**
- * True when the layer reads the image grids of KNMI HDF5 lightning (LGT) files instead of the lightning flashes, configured with
+ * True when the layer reads the image grids of KNMI HDF5 lightning (LGT) files instead of the lightning events, configured with
  * <DataReader mode="grid">HDF5</DataReader>
  */
 static bool readsKNMIHDF5LightningGrid(CDataSource *dataSource) {
@@ -202,7 +202,7 @@ CDFObject *CDFObjectStore::getCDFObject(CDataSource *dataSource, const char *fil
 
 CDFObject *CDFObjectStore::getCDFObject(CDataSource *dataSource, CServerParams *srvParams, const char *fileName, bool plain, const bool cached) {
   std::string uniqueIDForFile = fileName;
-  // The same lightning file is read as flashes or as grids, keep both apart in the cache
+  // The same lightning file is read as events or as grids, keep both apart in the cache
   if (readsKNMIHDF5LightningGrid(dataSource)) {
     uniqueIDForFile += "#lightninggrid";
   }

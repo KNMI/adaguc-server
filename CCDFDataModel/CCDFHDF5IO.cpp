@@ -27,7 +27,6 @@
 
 #include <algorithm>
 #include <cinttypes>
-#include <cmath>
 #include <cstring>
 #include "CDFCopyData.h"
 
@@ -1319,7 +1318,7 @@ int CDFHDF5Reader::convertKNMIHDF5toCF() {
   } catch (int e) {
   }
 
-  // Lightning (LGT) files contain discharge events, these are converted to point data (flashes) instead of grids, unless the grids are asked for.
+  // Lightning (LGT) files contain discharge events, these are converted to point data (lightning events) instead of grids, unless the grids are asked for.
   if (!b_KNMIHDF5LightningGrid && cdfObject->getVariableNE(CT::printf("discharge1%slatitude", CCDFHDF5IO_GROUPSEPARATOR).c_str()) != NULL) {
     return convertKNMIHDF5LGTToCF(b_KNMIHDF5UseEndTime ? endTime : startTime);
   }
@@ -1680,27 +1679,27 @@ int CDFHDF5Reader::convertKNMIHDF5toCF() {
   return 0;
 }
 
-int CDFHDF5Reader::LGTFlashReader::readData(CDF::Variable *thisVar, size_t *start, size_t *count, ptrdiff_t *) {
+int CDFHDF5Reader::LGTEventReader::readData(CDF::Variable *thisVar, size_t *start, size_t *count, ptrdiff_t *) {
   auto it = values.find(thisVar);
   if (it == values.end()) {
-    CDBError("No lightning flash values for variable %s", thisVar->name.c_str());
+    CDBError("No lightning event values for variable %s", thisVar->name.c_str());
     return 1;
   }
-  const std::vector<double> &flashValues = it->second;
+  const std::vector<double> &eventValues = it->second;
   size_t first = 0;
-  size_t length = flashValues.size();
+  size_t length = eventValues.size();
   if (start != NULL && count != NULL && !thisVar->dimensionlinks.empty()) {
-    // The flash (station) dimension is the last dimension, the other dimensions (time) have length one
-    size_t flashDimIndex = thisVar->dimensionlinks.size() - 1;
-    first = start[flashDimIndex];
-    length = count[flashDimIndex];
+    // The event (station) dimension is the last dimension, the other dimensions (time) have length one
+    size_t eventDimIndex = thisVar->dimensionlinks.size() - 1;
+    first = start[eventDimIndex];
+    length = count[eventDimIndex];
   }
-  if (first + length > flashValues.size()) {
-    CDBError("Requested flashes %zu to %zu of variable %s, only %zu available", first, first + length, thisVar->name.c_str(), flashValues.size());
+  if (first + length > eventValues.size()) {
+    CDBError("Requested events %zu to %zu of variable %s, only %zu available", first, first + length, thisVar->name.c_str(), eventValues.size());
     return 1;
   }
   thisVar->allocateData(length);
-  return CDFCopyData(thisVar->data, thisVar->getType(), const_cast<double *>(flashValues.data()), CDF_DOUBLE, 0, first, length);
+  return CDFCopyData(thisVar->data, thisVar->getType(), const_cast<double *>(eventValues.data()), CDF_DOUBLE, 0, first, length);
 }
 
 // event_type codes of the discharges in KNMI HDF5 lightning files
@@ -1846,7 +1845,7 @@ int CDFHDF5Reader::convertKNMIHDF5LGTToCF(const std::string &isoTime) {
   CDF::Variable *numberOfDischargesVar = cdfObject->addVariable(new CDF::Variable(groupPrefix + "number_of_discharges", CDF_INT, {dischargeDim}, false));
   numberOfDischargesVar->setAttributeText("long_name", "Number of discharges in the lightning event");
 
-  if (convertKNMIHDF5LGTDischargesToFlashes(groupPrefix, numberOfDischarges != 0, latVar, lonVar, dischargeVariables, numberOfDischargesVar) != 0) {
+  if (convertKNMIHDF5LGTDischargesToEvents(groupPrefix, numberOfDischarges != 0, latVar, lonVar, dischargeVariables, numberOfDischargesVar) != 0) {
     return 1;
   }
 
@@ -1866,7 +1865,7 @@ int CDFHDF5Reader::convertKNMIHDF5LGTToCF(const std::string &isoTime) {
  * numberOfDischargesVar, are read from memory afterwards and the discharge dimension gets the number of events as length.
  * @param hasDischarges false for a file without discharges: it has no events
  */
-int CDFHDF5Reader::convertKNMIHDF5LGTDischargesToFlashes(const std::string &groupPrefix, bool hasDischarges, CDF::Variable *latVar, CDF::Variable *lonVar,
+int CDFHDF5Reader::convertKNMIHDF5LGTDischargesToEvents(const std::string &groupPrefix, bool hasDischarges, CDF::Variable *latVar, CDF::Variable *lonVar,
                                                           const std::vector<CDF::Variable *> &dischargeVariables, CDF::Variable *numberOfDischargesVar) {
   CDF::Variable *eventTypeVar = cdfObject->getVariableNE((groupPrefix + "event_type").c_str());
   CDF::Variable *timeOffsetVar = cdfObject->getVariableNE((groupPrefix + "time_offset").c_str());
@@ -1893,8 +1892,8 @@ int CDFHDF5Reader::convertKNMIHDF5LGTDischargesToFlashes(const std::string &grou
 
   auto events = convertDischargesToEvents(eventType);
 
-  lgtFlashReader = std::make_unique<LGTFlashReader>();
-  auto &eventValues = lgtFlashReader->values;
+  lgtEventReader = std::make_unique<LGTEventReader>();
+  auto &eventValues = lgtEventReader->values;
   // Every variable gets a (possibly empty) list of event values
   for (auto *var: dischargeVariables) eventValues[var];
   eventValues[latVar];
@@ -1925,7 +1924,7 @@ int CDFHDF5Reader::convertKNMIHDF5LGTDischargesToFlashes(const std::string &grou
     CDF::Variable *var = const_cast<CDF::Variable *>(constVar);
     var->freeData();
     var->setCDFReaderPointer(NULL);
-    var->setCustomReader(lgtFlashReader.get());
+    var->setCustomReader(lgtEventReader.get());
   }
   return 0;
 }

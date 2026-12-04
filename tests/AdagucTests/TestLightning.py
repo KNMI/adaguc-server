@@ -124,20 +124,20 @@ class TestLightning:
             if layer.findtext("wms:Name", namespaces=WMS_NS) in ("lightning", "lightning_count_all", "lightning_count_cg"):
                 assert layer.find("wms:Dimension[@name='time']", WMS_NS).text == TIME
 
-    def test_lightning_dataset_getmap_flashes(self):
+    def test_lightning_dataset_getmap_events(self):
         run_adaguc_and_compare_image(
             self.dataset_env(),
-            "test_lightning_dataset_getmap_flashes.png",
+            "test_lightning_dataset_getmap_events.png",
             "dataset=LGT_NL25_LAM_05M&SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=lightning&STYLES="
             f"&SRS=EPSG:4326&BBOX=6.85,52.3,7.45,53.9&WIDTH=300&HEIGHT=800&FORMAT=image/png&TRANSPARENT=FALSE&time={TIME}",
             tolerance="antialiasing",
         )
 
-    def test_lightning_dataset_getmap_grid_and_flashes(self):
-        """The grid and the flashes of the same file in one request"""
+    def test_lightning_dataset_getmap_grid_and_events(self):
+        """The grid and the events of the same file in one request"""
         run_adaguc_and_compare_image(
             self.dataset_env(),
-            "test_lightning_dataset_getmap_grid_and_flashes.png",
+            "test_lightning_dataset_getmap_grid_and_events.png",
             "dataset=LGT_NL25_LAM_05M&SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=lightning_count_all,lightning&STYLES="
             f"&SRS=EPSG:4326&BBOX=6.9,52.3,7.6,52.75&WIDTH=700&HEIGHT=450&FORMAT=image/png&TRANSPARENT=FALSE&time={TIME}",
             tolerance="antialiasing",
@@ -156,7 +156,7 @@ class TestLightning:
         assert values == {"lightning_count_all": expected_all, "lightning_count_cg": expected_cg}
 
     def test_lightning_autowms_getcapabilities(self):
-        """Autowms lists the flash variables and the image grids"""
+        """Autowms lists the event variables and the image grids"""
         env = make_adaguc_autoresource_env()
         layer_names, _ = get_layer_names(env, f"source={SOURCE}&SERVICE=WMS&REQUEST=GetCapabilities")
         assert {"discharge1.event_type", "discharge1.number_of_discharges", "discharge1.current", "image1.image_data", "image2.image_data"} <= layer_names
