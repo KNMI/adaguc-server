@@ -18,6 +18,7 @@
 #include "GenericDataWarper/gdwDrawTriangle.h"
 #include "CImageOperators/smoothRasterField.h"
 #include "CUniqueRequests/trajectory.h"
+#include "handleTileRequest.h"
 #include <vector>
 #include <chrono>
 #include <cstdint>
@@ -230,6 +231,69 @@ TEST(radians, CImageWarper) {
   std::tie(projStringOut, scaling) = CImageWarper::fixProjection(projStringIn);
   CHECK(scaling == 1.0);
   CHECK(projStringOut == projStringIn);
+}
+
+TEST(tilingLevelForCellSize, handleTileRequest) {
+  // Level 1 has the cells of the source grid, each next level has cells which are twice as large
+  CHECK(findTilingLevelForCellSize(0) == 1);
+  CHECK(findTilingLevelForCellSize(0.3) == 1);
+  CHECK(findTilingLevelForCellSize(1) == 1);
+  CHECK(findTilingLevelForCellSize(1.99) == 1);
+  CHECK(findTilingLevelForCellSize(2) == 2);
+  CHECK(findTilingLevelForCellSize(3.9) == 2);
+  // Rounding in a reprojection must not give a finer level
+  CHECK(findTilingLevelForCellSize(3.9999) == 3);
+  CHECK(findTilingLevelForCellSize(4) == 3);
+  CHECK(findTilingLevelForCellSize(10) == 4);
+  CHECK(findTilingLevelForCellSize(1e300) == 31);
+  CHECK(findTilingLevelForCellSize(NAN) == 1);
+}
+
+TEST(tilingLevelForResolution, handleTileRequest) {
+  // The number of tiles in the requested area for each level
+  std::map<int, int> numTilesPerLevel = {{1, 121}, {2, 36}, {3, 9}};
+  // The coarsest level which is not coarser than wanted
+  CHECK(findTilingLevelForResolution(numTilesPerLevel, 1, 200) == 1);
+  CHECK(findTilingLevelForResolution(numTilesPerLevel, 2, 200) == 2);
+  CHECK(findTilingLevelForResolution(numTilesPerLevel, 3, 200) == 3);
+  CHECK(findTilingLevelForResolution(numTilesPerLevel, 7, 200) == 3);
+  // More tiles than allowed: the first coarser level which fits, or the coarsest there is
+  CHECK(findTilingLevelForResolution(numTilesPerLevel, 1, 121) == 1);
+  CHECK(findTilingLevelForResolution(numTilesPerLevel, 1, 120) == 2);
+  CHECK(findTilingLevelForResolution(numTilesPerLevel, 1, 32) == 3);
+  CHECK(findTilingLevelForResolution(numTilesPerLevel, 2, 32) == 3);
+  CHECK(findTilingLevelForResolution(numTilesPerLevel, 1, 4) == 3);
+  // The finest level there is when a finer one is wanted
+  CHECK(findTilingLevelForResolution({{2, 4}, {3, 1}}, 1, 16) == 2);
+}
+
+TEST(tilingLevelForNumberOfTiles, handleTileRequest) {
+  std::map<int, int> numTilesPerLevel = {{1, 121}, {2, 36}, {3, 9}};
+  CHECK(findTilingLevelForNumberOfTiles(numTilesPerLevel, 4) == 3);
+  CHECK(findTilingLevelForNumberOfTiles(numTilesPerLevel, 30) == 2);
+  CHECK(findTilingLevelForNumberOfTiles(numTilesPerLevel, 500) == 1);
+  // Levels with an equal amount of tiles: the lowest level
+  CHECK(findTilingLevelForNumberOfTiles({{1, 1}, {2, 1}, {3, 1}}, 4) == 1);
+}
+
+TEST(cellSizeInSourceCells, handleTileRequest) {
+  // A grid of cells of 0.5 degree on a source grid with cells of 0.1 by 0.25 degree, both in longitude and latitude: 2 source cells in the direction with the least detail
+  CImageWarper warper;
+  std::vector<CServerConfig::XMLE_Projection> projections;
+  CHECK(warper.init("+proj=longlat +datum=WGS84 +no_defs", "+proj=longlat +datum=WGS84 +no_defs", &projections) == 0);
+  f8box bbox = {.left = 0, .bottom = 50, .right = 10, .top = 55};
+  DOUBLES_EQUAL(2.0, findCellSizeInSourceCells(warper, bbox, 0.5, 0.5, 0.1, -0.25), 1e-9);
+  // Without a source cell size there is no answer
+  DOUBLES_EQUAL(0.0, findCellSizeInSourceCells(warper, bbox, 0.5, 0.5, 0, 0), 1e-9);
+
+  // The extent of a box includes its edges, a location is a box without a size
+  auto extent = reprojectExtent(warper, bbox);
+  CHECK(extent.has_value());
+  CHECK(extent.value() == bbox);
+  f8box location = {.left = 5, .bottom = 52, .right = 5, .top = 52};
+  extent = reprojectExtent(warper, location);
+  CHECK(extent.has_value());
+  CHECK(extent.value() == location);
 }
 
 // From DINI point to latlon

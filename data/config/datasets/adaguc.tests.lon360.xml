@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Configuration>
+  <!--
+    A grid in longitude and latitude from 0 to 360 degrees, of 72 x 36 cells of 5 degrees. Every cell holds
+    row * 1000 + column of its cell in the file, see data/datasets/lon360/create_lon360.py
+  -->
+  <Layer type="database">
+    <Group collection="world"/>
+    <Name>cell</Name>
+    <Title>Cell number on a grid from 0 to 360 degrees</Title>
+    <FilePath>{ADAGUC_PATH}/data/datasets/lon360/lon360_cells.nc</FilePath>
+    <Variable>cell</Variable>
+    <Styles>auto</Styles>
+    <Dimension name="time" units="ISO8601">time</Dimension>
+  </Layer>
+</Configuration>

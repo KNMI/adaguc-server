@@ -926,6 +926,35 @@ def supports_section(metadata):
     return vertical_dimension(metadata) is not None and "time" in dims
 
 
+def normalize_vertical_selection(z_par: str, levels: list[str]) -> str:
+    """
+    The z parameter with every number written as adaguc-server knows the level. A response gives a level as a number, like
+    10.0, and a client may ask for it as z=10.0, while the level is "10": adaguc-server compares levels as text, or as whole
+    numbers, and would not find it. A number that equals a level is replaced by that level; another whole number, like the
+    5.0 of the range 5.0/35.0, is written without decimals. Everything else, like * or a named level, stays as it is.
+    """
+    levels_by_number = {}
+    for level in levels:
+        try:
+            levels_by_number.setdefault(float(level), level)
+        except ValueError:
+            pass
+
+    def normalize(token: str) -> str:
+        try:
+            number = float(token)
+        except ValueError:
+            return token
+        if not math.isfinite(number):
+            return token
+        if number in levels_by_number:
+            return levels_by_number[number]
+        return str(int(number)) if number.is_integer() else token
+
+    # A list has commas, a range or a recurring interval has slashes
+    return "".join(part if part in (",", "/") else normalize(part) for part in re.split("([,/])", z_par))
+
+
 def get_vertical_query(metadata: dict, collection_name: str, requested_param: str, z_par: str | None) -> str:
     """Return the native vertical selection, or omit it for absent/hidden coordinates."""
     layer = metadata[collection_name][requested_param]
@@ -934,6 +963,8 @@ def get_vertical_query(metadata: dict, collection_name: str, requested_param: st
         # Hidden coordinates retain their configured selection, also when z is supplied.
         return ""
     vertical_name = layer["dims"][name]["serviceName"]
+    if z_par:
+        z_par = normalize_vertical_selection(z_par, (layer["dims"][name].get("values") or "").split(","))
     return f"DIM_{vertical_name}={z_par or '*'}"
 
 

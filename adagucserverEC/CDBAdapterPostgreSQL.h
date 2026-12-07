@@ -141,6 +141,22 @@ public:
    * @return Returns a pointer to a store with files and their corresponding indices
    */
   CDBStore::Store *getFilesAndIndicesForDimensions(CDataSource *dataSource, int limit, bool raiseExceptionWhenOverLimit);
+
+  /**
+   * Counts the tiles per tiling level for the viewport (nativeViewPortBBOX) and the requested dimension values of the datasource.
+   * A tile which is there for many dimension values, like many time steps, is counted once: this is the number of tiles needed for one image or grid.
+   * @param dataSource: to query, queryBBOX and queryLevel are used as set
+   * @return The number of tiles per tiling level, level 0 is the source data which is not tiled. Empty when nothing is found.
+   */
+  std::map<int, int> getNumberOfTilesPerTilingLevel(CDataSource *dataSource);
+
+  /**
+   * A file of the layer with the given tiling level, the last one when ordered by path, like getFileNameForLayer does.
+   * @param dataSource: the layer, its first dimension table is used
+   * @param level: the tiling level, 0 is the source data which is not tiled
+   * @return The path, or empty when there is no such file
+   */
+  std::string getFileOfTilingLevel(CDataSource *dataSource, int level);
   CDBStore::Store *getFilesForIndices(CDataSource *dataSource, size_t *start, size_t *count, ptrdiff_t *stride, int limit);
 
   CDBStore::Store *getDimensionInfoForLayerTableAndLayerName(const char *layertable, const char *layername);

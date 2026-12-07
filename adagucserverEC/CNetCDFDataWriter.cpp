@@ -20,7 +20,10 @@
 #include "Types/GeoParameters.h"
 #include "CCDFNetCDFIO.h"
 #include "CTime.h"
+#include "handleTileRequest.h"
 #include <algorithm>
+#include "utils/sourceExtentToRead.h"
+#include <vector>
 
 static const bool CNetCDFDataWriter_DEBUG = false;
 
@@ -84,6 +87,183 @@ void CNetCDFDataWriter::createProjectionVariables(CDFObject *cdfObject, int widt
   for (int y = 0; y < height; y++) {
     ((double *)projectionVarY->data)[y] = bbox[3] + double(y) * cellSizeY + cellSizeY / 2;
   }
+}
+
+// Adds the dimensions of a data source, other than x and y, to the file: time, levels and so on, with the values that the request
+// asks for. A request can have more than one coverage, each with its own dimensions: the pressure and the temperature of a model
+// can have their levels in dimensions with other names. Dimensions that the file already has are used as they are.
+int CNetCDFDataWriter::addDimensionsOf(CDataSource *dataSource) {
+  if (dataSource->getNumDataObjects() == 0 || dataSource->getDataObject(0)->cdfObject == nullptr) {
+    CDBError("The header of %s is not opened", dataSource->layerName.c_str());
+    return 1;
+  }
+  CDFObject *srcObj = dataSource->getDataObject(0)->cdfObject;
+  // Create other NonGeo dimensions
+  if (CNetCDFDataWriter_DEBUG) {
+    CDBDebug("Number of requireddims=%lu", dataSource->requiredDims.size());
+  }
+  for (size_t d = 0; d < dataSource->requiredDims.size(); d++) {
+
+    std::string dimName = "null";
+
+    dimName = dataSource->requiredDims[d].netCDFDimName;
+    if (dimName == "none") {
+      break;
+    }
+
+    if (destCDFObject->getDimensionNE(dimName.c_str()) != nullptr) {
+      // Another coverage of this request has this dimension too. Both use it, when they have the same values in it.
+      if (valuesOfDimension[dimName] != dataSource->requiredDims[d].uniqueValues) {
+        CDBError("The coverages of this request have other values for the dimension [%s]: they cannot be in the same file", dimName.c_str());
+        return 1;
+      }
+      continue;
+    }
+    valuesOfDimension[dimName] = dataSource->requiredDims[d].uniqueValues;
+
+    CDF::Variable *sourceVar = srcObj->getVariableNE(dimName.c_str());
+    if (sourceVar == NULL) {
+      CDBWarning("Unable to find dimension [%s], making fake", dimName.c_str());
+      auto sourceDim = srcObj->getDimensionNE(dimName.c_str());
+      if (sourceDim == NULL) {
+        CDBWarning("Unable to find dimension [%s], cannot add anything.", dimName.c_str());
+      }
+      if (sourceDim != NULL) {
+        sourceVar = new CDF::Variable(dimName.c_str(), CDF_INT, {sourceDim}, false);
+        sourceVar->allocateData(sourceDim->length);
+        srcObj->addVariable(sourceVar);
+        sourceVar->setAttributeText("units", "index");
+        sourceVar->setAttributeText("long_name", dimName.c_str());
+        sourceVar->setAttributeText("standard_name", (dimName + "_index").c_str());
+        sourceVar->setAttributeText("comment", "Created by Adaguc, needed to be CF compliant");
+        // Fill data with a index
+        for (size_t j = 0; j < sourceDim->length; j++) {
+          ((int *)sourceVar->data)[j] = j;
+        }
+      }
+    }
+
+    CDataReader::DimensionType dtype = CDataReader::getDimensionType(srcObj, dimName.c_str());
+    if (dtype == CDataReader::dtype_none) {
+      CDBWarning("dtype_none for %s", dataSource->cfgLayer->Dimension[d].attr.name.c_str());
+    }
+
+    bool isTimeDim = dtype == CDataReader::dtype_time || dtype == CDataReader::dtype_reference_time;
+
+    CDF::Dimension *dim = new CDF::Dimension();
+    destCDFObject->addDimension(dim);
+    dim->name = dimName;
+
+    CDF::Variable *destinationVar = new CDF::Variable();
+    destCDFObject->addVariable(destinationVar);
+    if (isTimeDim) {
+      destinationVar->setType(CDF_DOUBLE);
+    } else {
+      destinationVar->setType(sourceVar->getType());
+    }
+    destinationVar->name = (dim->name.c_str());
+    destinationVar->isDimension = true;
+    destinationVar->dimensionlinks.push_back(dim);
+
+    for (size_t i = 0; i < sourceVar->attributes.size(); i++) {
+      destinationVar->setAttribute(sourceVar->attributes[i]->name.c_str(), sourceVar->attributes[i]->getType(), sourceVar->attributes[i]->data, sourceVar->attributes[i]->length);
+    }
+
+    dim->setSize(dataSource->requiredDims[d].uniqueValues.size());
+    if (CNetCDFDataWriter_DEBUG) {
+      CDBDebug("Adding dimension [%s] with type [%d] and length [%lu]", dimName.c_str(), destinationVar->getType(), dim->length);
+    }
+    if (dim->length == 0) {
+      CDBError("Cannot create dimension [%s] with length zero", dimName.c_str());
+      return 1;
+    }
+
+    destinationVar->allocateData(dim->length);
+
+    if (CDF::fill(destinationVar->data, destinationVar->getType(), 0, destinationVar->getSize()) != 0) {
+      CDBError("Unable to initialize data field to nodata value");
+      return 1;
+    }
+
+    // Fill dimension with correct data
+    for (size_t j = 0; j < dataSource->requiredDims[d].uniqueValues.size(); j++) {
+      if (CNetCDFDataWriter_DEBUG) {
+        CDBDebug("START");
+      }
+      std::string dimValue = dataSource->requiredDims[d].uniqueValues[j].c_str();
+      if (CNetCDFDataWriter_DEBUG) {
+        CDBDebug("Setting dimension %s value = %s", dimName.c_str(), dimValue.c_str());
+      }
+      if (destinationVar->getType() == CDF_STRING) {
+        if (CNetCDFDataWriter_DEBUG) {
+          CDBDebug("Dimension [%s]: writing string value %s to index %lu", dimName.c_str(), dimValue.c_str(), j);
+        }
+        ((char **)destinationVar->data)[j] = strdup(dimValue.c_str());
+      }
+      if (destinationVar->getType() != CDF_STRING) {
+        if (isTimeDim) {
+          CTime *ctime = CTime::GetCTimeInstance(CDataReader::getTimeDimension(dataSource));
+          if (ctime == nullptr) {
+            CDBDebug(CTIME_GETINSTANCE_ERROR_MESSAGE);
+            return 1;
+          }
+          double offset = ctime->dateToOffset(ctime->freeDateStringToDate(dimValue.c_str()));
+          if (CNetCDFDataWriter_DEBUG) {
+            CDBDebug("Dimension [%s]: writing value %s with offset %f to index %lu", dimName.c_str(), dimValue.c_str(), offset, j);
+          }
+          double *dimData = ((double *)destinationVar->data);
+          dimData[j] = offset;
+        } else {
+          if (CNetCDFDataWriter_DEBUG) {
+            CDBDebug("Dimension [%s]: writing scalar value %s to index %lu for variable %s", dimName.c_str(), dimValue.c_str(), j, destinationVar->name.c_str());
+          }
+          switch (destinationVar->getType()) {
+          case CDF_CHAR:
+            ((char *)destinationVar->data)[j] = atoi(dimValue.c_str());
+            break;
+          case CDF_BYTE:
+            ((char *)destinationVar->data)[j] = atoi(dimValue.c_str());
+            break;
+          case CDF_UBYTE:
+            ((unsigned char *)destinationVar->data)[j] = atoi(dimValue.c_str());
+            break;
+          case CDF_SHORT:
+            ((short *)destinationVar->data)[j] = atoi(dimValue.c_str());
+            break;
+          case CDF_USHORT:
+            ((unsigned short *)destinationVar->data)[j] = atoi(dimValue.c_str());
+            break;
+          case CDF_INT:
+            ((int *)destinationVar->data)[j] = atoi(dimValue.c_str());
+            break;
+          case CDF_UINT:
+            ((unsigned int *)destinationVar->data)[j] = atoi(dimValue.c_str());
+            break;
+          case CDF_INT64:
+            ((long *)destinationVar->data)[j] = atol(dimValue.c_str());
+            break;
+          case CDF_UINT64: // TODO: All unsigned versions don't work if the full unsigned range is needed
+            ((unsigned long *)destinationVar->data)[j] = atol(dimValue.c_str());
+            break;
+          case CDF_FLOAT:
+            ((float *)destinationVar->data)[j] = atof(dimValue.c_str());
+            break;
+          case CDF_DOUBLE:
+            ((double *)destinationVar->data)[j] = CT::toDouble(dimValue);
+            break;
+          default:
+            CDBError("Unknown var type [%d] for dimension [%s]", destinationVar->getType(), dimName.c_str());
+            return 1;
+          }
+        }
+      }
+
+      if (CNetCDFDataWriter_DEBUG) {
+        CDBDebug("DONE");
+      }
+    }
+  }
+  return 0;
 }
 
 int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, int) {
@@ -212,9 +392,32 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
         }
         double dfBBOX[4];
         for (int j = 0; j < 4; j++) dfBBOX[j] = dataSource->dfBBOX[j];
-        warper.findExtent(dataSource, dfBBOX);
-        double resXInRequestedCRS = fabs((dfBBOX[2] - dfBBOX[0]) / dataSource->dWidth);
-        double resYInRequestedCRS = fabs((dfBBOX[3] - dfBBOX[1]) / dataSource->dHeight);
+        double sourceWidth = dataSource->dWidth;
+        double sourceHeight = dataSource->dHeight;
+        LayerMetadata sourceGrid;
+        const bool isTile = dataSource->cfgLayer->TileSettings.size() > 0 && dataSource->queryBBOX && dataSource->queryLevel > 0;
+        if (isTile) {
+          sourceGrid = getLayerMetadataFromDb(dataSource);
+        }
+        if (isTile && sourceGrid.width > 0 && sourceGrid.height > 0) {
+          // This file is a tile, a part of the source grid. The resolution must not depend on which tile comes first: it is that of
+          // the whole source grid, with the cells of the tiling level. These are twice as large for each next level.
+          double tileBBOX[4];
+          for (int j = 0; j < 4; j++) {
+            tileBBOX[j] = dataSource->dfBBOX[j];
+            dataSource->dfBBOX[j] = sourceGrid.dfBBOX[j];
+            dfBBOX[j] = sourceGrid.dfBBOX[j];
+          }
+          warper.findExtent(dataSource, dfBBOX);
+          for (int j = 0; j < 4; j++) dataSource->dfBBOX[j] = tileBBOX[j];
+          double numSourceCellsInTileCell = pow(2, dataSource->queryLevel - 1);
+          sourceWidth = sourceGrid.width / numSourceCellsInTileCell;
+          sourceHeight = sourceGrid.height / numSourceCellsInTileCell;
+        } else {
+          warper.findExtent(dataSource, dfBBOX);
+        }
+        double resXInRequestedCRS = fabs((dfBBOX[2] - dfBBOX[0]) / sourceWidth);
+        double resYInRequestedCRS = fabs((dfBBOX[3] - dfBBOX[1]) / sourceHeight);
         srvParam->dfResX = resXInRequestedCRS;
         srvParam->dfResY = resYInRequestedCRS;
         CDBDebug("(%f, %f) (%d, %d) %f %f %f %f", srvParam->dfResX, srvParam->dfResY, srvParam->geoParams.width, srvParam->geoParams.height, dfBBOX[0], dfBBOX[1], dfBBOX[2], dfBBOX[3]);
@@ -292,185 +495,42 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
 
     destCDFObject->addVariable(new CDF::Variable("crs", CDF_CHAR));
 
-    // Create other NonGeo dimensions
-    if (CNetCDFDataWriter_DEBUG) {
-      CDBDebug("Number of requireddims=%lu", baseDataSource->requiredDims.size());
-    }
-    for (size_t d = 0; d < baseDataSource->requiredDims.size(); d++) {
+    // The dimensions of the first coverage; those of the others follow below
+  }
 
-      std::string dimName = "null";
-
-      dimName = baseDataSource->requiredDims[d].netCDFDimName;
-      if (dimName == "none") {
-        break;
-      }
-
-      CDF::Variable *sourceVar = srcObj->getVariableNE(dimName.c_str());
-      if (sourceVar == NULL) {
-        CDBWarning("Unable to find dimension [%s], making fake", dimName.c_str());
-        auto sourceDim = srcObj->getDimensionNE(dimName.c_str());
-        if (sourceDim == NULL) {
-          CDBWarning("Unable to find dimension [%s], cannot add anything.", dimName.c_str());
-        }
-        if (sourceDim != NULL) {
-          sourceVar = new CDF::Variable(dimName.c_str(), CDF_INT, {sourceDim}, false);
-          sourceVar->allocateData(sourceDim->length);
-          srcObj->addVariable(sourceVar);
-          sourceVar->setAttributeText("units", "index");
-          sourceVar->setAttributeText("long_name", dimName.c_str());
-          sourceVar->setAttributeText("standard_name", (dimName + "_index").c_str());
-          sourceVar->setAttributeText("comment", "Created by Adaguc, needed to be CF compliant");
-          // Fill data with a index
-          for (size_t j = 0; j < sourceDim->length; j++) {
-            ((int *)sourceVar->data)[j] = j;
-          }
-        }
-      }
-
-      CDataReader::DimensionType dtype = CDataReader::getDimensionType(srcObj, dimName.c_str());
-      if (dtype == CDataReader::dtype_none) {
-        CDBWarning("dtype_none for %s", dataSource->cfgLayer->Dimension[d].attr.name.c_str());
-      }
-
-      bool isTimeDim = dtype == CDataReader::dtype_time || dtype == CDataReader::dtype_reference_time;
-
-      CDF::Dimension *dim = new CDF::Dimension();
-      destCDFObject->addDimension(dim);
-      dim->name = dimName;
-
-      CDF::Variable *destinationVar = new CDF::Variable();
-      destCDFObject->addVariable(destinationVar);
-      if (isTimeDim) {
-        destinationVar->setType(CDF_DOUBLE);
-      } else {
-        destinationVar->setType(sourceVar->getType());
-      }
-      destinationVar->name = (dim->name.c_str());
-      destinationVar->isDimension = true;
-      destinationVar->dimensionlinks.push_back(dim);
-
-      for (size_t i = 0; i < sourceVar->attributes.size(); i++) {
-        destinationVar->setAttribute(sourceVar->attributes[i]->name.c_str(), sourceVar->attributes[i]->getType(), sourceVar->attributes[i]->data, sourceVar->attributes[i]->length);
-      }
-
-      dim->setSize(baseDataSource->requiredDims[d].uniqueValues.size());
-      if (CNetCDFDataWriter_DEBUG) {
-        CDBDebug("Adding dimension [%s] with type [%d] and length [%lu]", dimName.c_str(), destinationVar->getType(), dim->length);
-      }
-      if (dim->length == 0) {
-        CDBError("Cannot create dimension [%s] with length zero", dimName.c_str());
+  // Another coverage of the same request: its header is not opened yet
+  if (dataSource != baseDataSource) {
+    for (size_t j = 0; j < dataSource->getNumDataObjects(); j++) {
+      if (dataSource->getDataObject(j)->cdfVariable != nullptr) continue;
+      CDataReader reader;
+      reader.silent = this->silent;
+      if (reader.open(dataSource, CNETCDFREADER_MODE_OPEN_HEADER) != 0) {
+        CDBError("Could not open file: %s", dataSource->getFileName().c_str());
         return 1;
       }
-
-      destinationVar->allocateData(dim->length);
-
-      if (CDF::fill(destinationVar->data, destinationVar->getType(), 0, destinationVar->getSize()) != 0) {
-        CDBError("Unable to initialize data field to nodata value");
-        return 1;
-      }
-
-      // Fill dimension with correct data
-      for (size_t j = 0; j < baseDataSource->requiredDims[d].uniqueValues.size(); j++) {
-        if (CNetCDFDataWriter_DEBUG) {
-          CDBDebug("START");
-        }
-        std::string dimValue = baseDataSource->requiredDims[d].uniqueValues[j].c_str();
-        if (CNetCDFDataWriter_DEBUG) {
-          CDBDebug("Setting dimension %s value = %s", dimName.c_str(), dimValue.c_str());
-        }
-        if (destinationVar->getType() == CDF_STRING) {
-          if (CNetCDFDataWriter_DEBUG) {
-            CDBDebug("Dimension [%s]: writing string value %s to index %lu", dimName.c_str(), dimValue.c_str(), j);
-          }
-          ((char **)destinationVar->data)[j] = strdup(dimValue.c_str());
-        }
-        if (destinationVar->getType() != CDF_STRING) {
-          if (isTimeDim) {
-            CTime *ctime = CTime::GetCTimeInstance(CDataReader::getTimeDimension(dataSource));
-            if (ctime == nullptr) {
-              CDBDebug(CTIME_GETINSTANCE_ERROR_MESSAGE);
-              return 1;
-            }
-            double offset = ctime->dateToOffset(ctime->freeDateStringToDate(dimValue.c_str()));
-            if (CNetCDFDataWriter_DEBUG) {
-              CDBDebug("Dimension [%s]: writing value %s with offset %f to index %lu", dimName.c_str(), dimValue.c_str(), offset, j);
-            }
-            double *dimData = ((double *)destinationVar->data);
-            dimData[j] = offset;
-          } else {
-            if (CNetCDFDataWriter_DEBUG) {
-              CDBDebug("Dimension [%s]: writing scalar value %s to index %lu for variable %s", dimName.c_str(), dimValue.c_str(), j, destinationVar->name.c_str());
-            }
-            switch (destinationVar->getType()) {
-            case CDF_CHAR:
-              ((char *)destinationVar->data)[j] = atoi(dimValue.c_str());
-              break;
-            case CDF_BYTE:
-              ((char *)destinationVar->data)[j] = atoi(dimValue.c_str());
-              break;
-            case CDF_UBYTE:
-              ((unsigned char *)destinationVar->data)[j] = atoi(dimValue.c_str());
-              break;
-            case CDF_SHORT:
-              ((short *)destinationVar->data)[j] = atoi(dimValue.c_str());
-              break;
-            case CDF_USHORT:
-              ((unsigned short *)destinationVar->data)[j] = atoi(dimValue.c_str());
-              break;
-            case CDF_INT:
-              ((int *)destinationVar->data)[j] = atoi(dimValue.c_str());
-              break;
-            case CDF_UINT:
-              ((unsigned int *)destinationVar->data)[j] = atoi(dimValue.c_str());
-              break;
-            case CDF_INT64:
-              ((long *)destinationVar->data)[j] = atol(dimValue.c_str());
-              break;
-            case CDF_UINT64: // TODO: All unsigned versions don't work if the full unsigned range is needed
-              ((unsigned long *)destinationVar->data)[j] = atol(dimValue.c_str());
-              break;
-            case CDF_FLOAT:
-              ((float *)destinationVar->data)[j] = atof(dimValue.c_str());
-              break;
-            case CDF_DOUBLE:
-              ((double *)destinationVar->data)[j] = CT::toDouble(dimValue);
-              break;
-            default:
-              CDBError("Unknown var type [%d] for dimension [%s]", destinationVar->getType(), dimName.c_str());
-              return 1;
-            }
-          }
-        }
-
-        if (CNetCDFDataWriter_DEBUG) {
-          CDBDebug("DONE");
-        }
-      }
+      reader.close();
+      break;
     }
   }
+  if (addDimensionsOf(dataSource) != 0) return 1;
+
   if (CNetCDFDataWriter_DEBUG) {
     CDBDebug("CREATE VARIABLES");
   }
   // Create variables
 
-  for (size_t j = 0; j < baseDataSource->getNumDataObjects(); j++) {
-    if (dataSource->getNumDataObjects() != baseDataSource->getNumDataObjects()) {
-      CDBError("dataSource->getNumDataObjects()!= baseDataSource->getNumDataObjects()");
-      throw __LINE__;
-    }
+  for (size_t j = 0; j < dataSource->getNumDataObjects(); j++) {
     if (dataSource->getDataObject(j)->cdfVariable == nullptr) {
-      CDBError("dataSource->getDataObject(j)->cdfVariable==nullptr for variable [%s]", dObjgetVariableName(*dataSource->getDataObject(j)).c_str());
-      CDataReader reader;
-      reader.silent = this->silent;
-      int status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_HEADER);
-      if (status != 0) {
-        CDBError("Could not open file: %s", dataSource->getFileName().c_str());
-        throw __LINE__;
-      }
-      reader.close();
+      CDBError("The variable [%s] of %s is not found", dObjgetVariableName(*dataSource->getDataObject(j)).c_str(), dataSource->layerName.c_str());
+      return 1;
+    }
+    // Two coverages of the same variable, like the wind speed in two units, would be one variable in the file
+    if (destCDFObject->getVariableNE(dataSource->getDataObject(j)->cdfVariable->name.c_str()) != nullptr) {
+      CDBError("The variable [%s] is in more than one coverage of this request: they cannot be in the same file", dataSource->getDataObject(j)->cdfVariable->name.c_str());
+      return 1;
     }
     if (CNetCDFDataWriter_DEBUG) {
-      CDBDebug("INIT START %lu/%lu for %s", j, baseDataSource->getNumDataObjects(), dataSource->getDataObject(j)->variableName.c_str());
+      CDBDebug("INIT START %lu/%lu for %s", j, dataSource->getNumDataObjects(), dataSource->getDataObject(j)->variableName.c_str());
     }
     CDF::Variable *destVar = new CDF::Variable();
     destCDFObject->addVariable(destVar);
@@ -526,6 +586,15 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
 
     if (CNetCDFDataWriter_DEBUG) {
       CDBDebug("Allocating %lu elements for variable %s", varSize / (projectionDimX->getSize() * projectionDimY->getSize()), destVar->name.c_str());
+    }
+
+    // A request can limit the number of cells of the coverage (MAXCELLS), counted over all time steps, levels and other dimension
+    // values. Checked here, before any data is read. The EDR service reads the numbers of this message: keep its wording.
+    if (srvParam->wcsMaxCells > 0 && varSize > srvParam->wcsMaxCells) {
+      size_t cellsPerStep = projectionDimX->getSize() * projectionDimY->getSize();
+      CDBError("The coverage of [%s] has %lu cells (%lu x %lu cells for %lu time steps, levels or other dimension values), which is more than the maximum of %lu cells",
+               destVar->name.c_str(), varSize, projectionDimX->getSize(), projectionDimY->getSize(), cellsPerStep > 0 ? varSize / cellsPerStep : 0, srvParam->wcsMaxCells);
+      return 1;
     }
 
     if (CDF::allocateData(destVar->getType(), &destVar->data, varSize) != 0) {
@@ -602,7 +671,14 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
     if (verbose) {
       CDBDebug("Reading file %s", dataSource->getFileName().c_str());
     }
-    status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_HEADER);
+    // A step in the same file as the previous one, like the next level, has the same grid and needs the same part of it. That part
+    // is read at once: opening the header first, to find the part again, takes most of the time of a request for a few cells of
+    // many levels.
+    auto previousStep = extentOfPreviousStep.find(dataSource);
+    const bool samePartAsPreviousStep = previousStep != extentOfPreviousStep.end() && previousStep->second.fileName == dataSource->getFileName();
+    if (!samePartAsPreviousStep) {
+      status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_HEADER);
+    }
 
     CImageWarper warper;
     dataSource->srvParams = this->srvParam;
@@ -619,7 +695,10 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
     }
     GeoParameters sourceGeo;
 
+    // The world repeats in the destination grid, see getWorldShifts: the source grid is drawn there too, from another part of it
+    const bool worldRepeats = !getWorldShifts(warper, srvParam->geoParams.bbox).empty();
     bool usePixelExtent = false;
+    bool readsSourceExtent = false; // Only a part of the source grid is read, see findSourceExtentToRead
     bool optimizeExtentForTiles = false;
     if (dataSource->cfgLayer->TileSettings.size() == 1 && !dataSource->cfgLayer->TileSettings[0].attr.optimizeextent.empty()) {
       if (dataSource->cfgLayer->TileSettings[0].attr.optimizeextent == "true") {
@@ -666,10 +745,24 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       }
       if (extentStatistics.getNumSamples() == 0) return 1;
     } else {
-      if (verbose) {
-        CDBDebug("Reading datafield");
+      int sourceExtent[4];
+      if (samePartAsPreviousStep) {
+        std::copy(previousStep->second.extent, previousStep->second.extent + 4, sourceExtent);
+        readsSourceExtent = true;
+      } else {
+        readsSourceExtent = findSourceExtentToRead(dataSource, this->srvParam->geoParams, &warper, worldRepeats, 0, sourceExtent);
       }
-      status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_ALL);
+      if (verbose) {
+        CDBDebug("Reading datafield%s", readsSourceExtent ? " for the extent that is needed" : "");
+      }
+      if (readsSourceExtent) {
+        ExtentOfFile &extentOfFile = extentOfPreviousStep[dataSource];
+        extentOfFile.fileName = dataSource->getFileName();
+        std::copy(sourceExtent, sourceExtent + 4, extentOfFile.extent);
+        status = reader.openExtent(dataSource, CNETCDFREADER_MODE_OPEN_EXTENT, sourceExtent);
+      } else {
+        status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_ALL);
+      }
     }
     sourceGeo.width = dataSource->dWidth;
     sourceGeo.height = dataSource->dHeight;

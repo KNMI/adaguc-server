@@ -103,6 +103,8 @@ add_library(
     utils/CRequestUtils.h
     utils/CRequestUtils.cpp
     utils/serverutils.h
+    utils/sourceExtentToRead.h
+    utils/sourceExtentToRead.cpp
     utils/serverutils.cpp
     utils/projectionUtils.h
     utils/projectionUtils.cpp

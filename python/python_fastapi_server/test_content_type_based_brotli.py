@@ -23,3 +23,105 @@ def test_get_accepted_encodings(accept_encoding: str, expected: set[str]):
 
 def test_get_accepted_encodings_without_header():
     assert get_accepted_encodings(Headers({})) == set()
+
+
+def make_app(body: bytes, media_type: str, chunks: int = 1):
+    """A FastAPI app with one route that returns body with media_type, streamed in chunks if chunks > 1"""
+    from fastapi import FastAPI
+    from fastapi.responses import Response, StreamingResponse
+    from routers.ContentTypeBasedBrotli import ContentTypeBasedBrotli
+
+    app = FastAPI()
+
+    @app.get("/data")
+    async def data():
+        if chunks == 1:
+            return Response(content=body, media_type=media_type)
+        size = len(body) // chunks + 1
+
+        async def parts():
+            for i in range(0, len(body), size):
+                yield body[i : i + size]
+
+        return StreamingResponse(parts(), media_type=media_type)
+
+    app.add_middleware(ContentTypeBasedBrotli)
+    return app
+
+
+def get_raw(app, accept_encoding: str):
+    """Do a request and return the response with its body as sent, not decoded by the client"""
+    from fastapi.testclient import TestClient
+
+    with TestClient(app) as client:
+        with client.stream("GET", "/data", headers={"Accept-Encoding": accept_encoding}) as response:
+            return response, b"".join(response.iter_raw())
+
+
+BIG_JSON = b'{"values": [' + b", ".join(str(i % 977).encode() for i in range(200_000)) + b"]}"
+
+
+@pytest.mark.parametrize("chunks", [1, 5])
+def test_brotli_compresses_json(chunks: int):
+    import brotli
+
+    response, raw = get_raw(make_app(BIG_JSON, "application/json", chunks), "br")
+    assert response.headers["Content-Encoding"] == "br"
+    assert "Accept-Encoding" in response.headers["Vary"]
+    assert len(raw) < len(BIG_JSON)
+    assert brotli.decompress(raw) == BIG_JSON
+
+
+@pytest.mark.parametrize("media_type", ["image/png", "application/netcdf", "application/octet-stream"])
+def test_brotli_skips_binary_content_types(media_type: str):
+    response, raw = get_raw(make_app(BIG_JSON, media_type), "br")
+    assert "Content-Encoding" not in response.headers
+    assert raw == BIG_JSON
+
+
+def test_brotli_skips_small_responses():
+    response, raw = get_raw(make_app(b'{"a": 1}', "application/json"), "br")
+    assert "Content-Encoding" not in response.headers
+    assert raw == b'{"a": 1}'
+
+
+def test_gzip_fallback():
+    import gzip
+
+    response, raw = get_raw(make_app(BIG_JSON, "application/json"), "gzip")
+    assert response.headers["Content-Encoding"] == "gzip"
+    assert gzip.decompress(raw) == BIG_JSON
+
+
+def test_brotli_compresses_large_bodies_off_the_event_loop(monkeypatch):
+    """Compressing a large body on the event loop blocks all other requests and the fork server health check"""
+    import threading
+    from routers.ContentTypeBasedBrotli import ContentTypeBasedBrotliResponder
+
+    threads = []
+    compress_body = ContentTypeBasedBrotliResponder._compress_body
+
+    def spy(self, body, more_body):
+        threads.append((len(body), threading.current_thread()))
+        return compress_body(self, body, more_body)
+
+    monkeypatch.setattr(ContentTypeBasedBrotliResponder, "_compress_body", spy)
+
+    small = b'{"values": [' + b"1, " * 200 + b"1]}"
+    for body in (small, BIG_JSON):
+        event_loop_thread = []
+        app = make_app(body, "application/json")
+
+        @app.middleware("http")
+        async def remember_event_loop_thread(request, call_next):
+            event_loop_thread.append(threading.current_thread())
+            return await call_next(request)
+
+        threads.clear()
+        get_raw(app, "br")
+        assert len(threads) == 1
+        size, thread = threads[0]
+        if size >= 128 * 1024:
+            assert thread is not event_loop_thread[0]
+        else:
+            assert thread is event_loop_thread[0]

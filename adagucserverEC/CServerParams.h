@@ -87,6 +87,9 @@ public:
   int requestType = -1;
   int OGCVersion = -1;
   int WCS_GoNative = -1;
+  // MAXCELLS of a WCS GetCoverage: the largest number of cells of the coverage that is returned as NetCDF, counted over all its
+  // time steps, levels and other dimension values. 0: no limit.
+  size_t wcsMaxCells = 0;
   double dfResX = 0;
   double dfResY = 0;
   double dX = 0;
