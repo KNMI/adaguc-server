@@ -93,6 +93,37 @@ class TestWMSTiling(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertTrue(AdagucTestTools().compareImage(self.expectedoutputsspath + filename, self.testresultspath + filename))
 
+    def test_WMSGetMap_testdatanc_tiling_optimizeextent(self):
+        """
+        Tiling with optimizeextent="true" gives the same map as test_WMSGetMap_testdatanc_tiling.
+        """
+        AdagucTestTools().cleanTempDir()
+        config = ADAGUC_PATH + "/data/config/adaguc.tests.dataset.xml," + ADAGUC_PATH + "/data/config/datasets/adaguc.testtiling.optimizeextent.xml"
+        status, data, headers = AdagucTestTools().runADAGUCServer(args=["--updatedb", "--config", config], env=self.env, isCGI=False)
+        self.assertEqual(status, 0)
+
+        tilepath = os.environ["ADAGUC_TMP"] + "/tiling_optimizeextent/"
+        AdagucTestTools().mkdir_p(tilepath)
+        status, data, headers = AdagucTestTools().runADAGUCServer(
+            args=["--createtiles", "--config", config], env=self.env, isCGI=False, showLogOnError=True, showLog=False
+        )
+        self.assertEqual(status, 0)
+        self.assertTrue(len([name for name in os.listdir(tilepath) if name.endswith("tile.nc")]) > 0)
+
+        filename = "test_TestWMSTilingWMSGetMap_testdatanc-optimizeextent.png"
+        status, data, headers = AdagucTestTools().runADAGUCServer(
+            "dataset=adaguc.testtiling.optimizeextent&SERVICE=WMS&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=testdata&WIDTH=256&HEIGHT=180&CRS=EPSG%3A4326&BBOX=-90,-180,90,180&STYLES=testdata%2Fnearest&FORMAT=image/png&TRANSPARENT=FALSE&",
+            env=self.env,
+            showLogOnError=True,
+            showLog=False,
+        )
+        AdagucTestTools().writetofile(self.testresultspath + filename, data)
+        self.assertEqual(status, 0)
+        # The expected output of the tiling without optimizeextent
+        self.assertTrue(
+            AdagucTestTools().compareImage(self.expectedoutputsspath + "test_TestWMSTilingWMSGetMap_testdatanc.png", self.testresultspath + filename)
+        )
+
     def test_WMSGetMap_testdatanc_autotiling(self):
         """
         Testing auto tiling, tiling done during --updatedb

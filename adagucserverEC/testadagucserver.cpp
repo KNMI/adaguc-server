@@ -2,6 +2,7 @@
 
 #include "CppUnitLite/TestHarness.h"
 #include "CTString.h"
+#include "CTime.h"
 #include "CImageWarper.h"
 #include "CImgRenderFieldVectors.h"
 #include "ProjCache.h"
@@ -26,6 +27,7 @@
 #include <fstream>
 #include <unistd.h>
 #include "CXMLSerializerInterface.h"
+#include "utils/DimensionKind.h"
 #include "GridFileWriters/AAIGridWriter.h"
 #include "GridFileWriters/GeoTiffWriter.h"
 
@@ -37,6 +39,8 @@ int main() {
   TestResult tr;
   TestRegistry::runAllTests(tr);
 
+  // Time instances are kept for the next use; adagucserver frees them when it ends too
+  CTime::cleanInstances();
   proj_clear_cache();
 
   if (tr.failureCount != 0) {
@@ -587,7 +591,7 @@ TEST(escapeStringPreventsSQLInjection, CPGSQLDB) {
   std::string escapedQuery = CT::printf("SELECT '%s' as val", db.escapeString(payload).c_str());
   CDBStore::Store *fixedResult = db.queryToStore(escapedQuery.c_str(), true);
   CHECK(fixedResult != NULL);
-  CHECK(fixedResult->records.size() == 1); // no injection: a single literal value came back
+  CHECK(fixedResult->records.size() == 1);             // no injection: a single literal value came back
   CHECK(fixedResult->records[0].values[0] == payload); // and it round-trips to the exact original value
   delete fixedResult;
 
@@ -620,7 +624,8 @@ TEST(jsonpCallbackCharsetIsRestricted, CRequest) {
 }
 // Draws a mesh of skewed quads (two triangles each, like CGenericDataWarper) and counts pixel writes.
 // Must partition pixels exactly: double-written stipples, un-written leaves holes.
-static void drawSkewedMeshAndCountWrites(int cellsX, int cellsY, double cellSize, double skew, double jitter, std::vector<int> &writes, int W, int H, double originX, double originY, int &dxOutOfRange, bool useTriangles = false) {
+static void drawSkewedMeshAndCountWrites(int cellsX, int cellsY, double cellSize, double skew, double jitter, std::vector<int> &writes, int W, int H, double originX, double originY, int &dxOutOfRange,
+                                         bool useTriangles = false) {
   GDWState state = {};
   state.destGridWidth = W;
   state.destGridHeight = H;
@@ -965,10 +970,10 @@ static std::string unexpectedStyleSheets(const std::vector<std::string> &styleSh
   return unexpected;
 }
 
-#define CHECK_STYLESHEETS(styleSheets, expectAllowed)                                                                                                                              \
-  {                                                                                                                                                                                \
-    std::string unexpected = unexpectedStyleSheets(styleSheets, expectAllowed);                                                                                                    \
-    if (!unexpected.empty()) FAIL(unexpected.c_str());                                                                                                                             \
+#define CHECK_STYLESHEETS(styleSheets, expectAllowed)                                                                                                                                                  \
+  {                                                                                                                                                                                                    \
+    std::string unexpected = unexpectedStyleSheets(styleSheets, expectAllowed);                                                                                                                        \
+    if (!unexpected.empty()) FAIL(unexpected.c_str());                                                                                                                                                 \
   }
 
 static std::string repeat(const std::string &text, int times) {
@@ -978,98 +983,96 @@ static std::string repeat(const std::string &text, int times) {
 }
 
 TEST(CServerParams, applyStyleSheetRefusesDisallowedContent) {
-  CHECK_STYLESHEETS(
-      (std::vector<std::string>{
-          // Only Style and Legend elements may be sent, and only one Style
-          R"(<Layer type="database"><FilePath>/etc</FilePath><Variable>x</Variable></Layer>)",
-          R"(<Style name="a"/><Style name="b"/>)",
-          R"(<Style name=)",
-          // File access and other layers
-          R"(<Style name="s"><DataPostProc algorithm="addfeatures" a="/etc/passwd"/></Style>)",
-          R"(<Style name="s"><DataPostProc algorithm="include_layer" name="testdata"/></Style>)",
-          R"(<Style name="s"><DataPostProc algorithm="pointsfromgrid" name="x"/></Style>)",
-          R"(<Style name="s"><DataPostProc algorithm="convert_units" name="x"/></Style>)",
-          R"(<Style name="s"><Point fontfile="/etc/passwd"/></Style>)",
-          R"(<Style name="s"><Point symbol="/etc/passwd"/></Style>)",
-          R"(<Style name="s"><Point file="{ADAGUC_PATH}data/symbols/marker.png"/></Style>)",
-          R"(<Style name="s"><FeatureInterval labelfontfile="/etc/passwd"/></Style>)",
-          R"(<Legend name="l" type="svg" file="/etc/passwd"/>)",
-          // Applied to strings and integers too, so no safe format exists
-          R"(<Style name="s"><FeatureInterval labelpropertyformat="%s"/></Style>)",
-          // printf formats from a STYLESHEET are accepted, but their length is limited
-          R"(<Style name="s"><ContourLine textformatting=")" + repeat("%f", 33) + R"("/></Style>)",
-          // IncludeStyle of a style that is not configured, like the STYLESHEET style itself
-          R"(<Style name="s"><IncludeStyle name="s"/></Style>)",
-          R"(<Style name="s"><IncludeStyle name="does_not_exist"/></Style>)",
-          // Unknown elements, attributes and markup
-          R"(<Style name="s"><Foo/></Style>)",
-          R"(<Style name="s"><ContourLine foo="1"/></Style>)",
-          R"(<Style name="s"><?php echo 1; ?></Style>)",
-          R"(<Configuration foo="1"><Style name="s"/></Configuration>)",
-          R"(<?xml version="1.0"?><!DOCTYPE Configuration [<!ENTITY x "y">]><Configuration><Style name="&x;"/></Configuration>)",
-          // Regex with back references
-          R"(<Style name="s"><FeatureInterval match="\(a*\)*\1"/></Style>)",
-          // Values that make loops endless or huge
-          R"(<Style name="s"><Stippling distancex="-5"/></Style>)",
-          R"(<Style name="s"><SmoothingFilter>1000</SmoothingFilter></Style>)",
-          R"(<Style name="s"><RenderSettings striding="0"/></Style>)",
-          R"(<Style name="s"><ContourLine interval="0"/></Style>)",
-          R"(<Style name="s"><ContourLine interval="-1"/></Style>)",
-          R"(<Style name="s"><ContourLine width="1e9"/></Style>)",
-          R"(<Legend name="l" type="colorRange"><palette index="2000000000" red="0" green="0" blue="0"/></Legend>)",
-          R"(<Legend name="l" type="interval"><palette min="0" max="2000000000" red="0" green="0" blue="0"/></Legend>)",
-          // Every DataPostProc goes over the whole grid, and add_dataobject allocates a grid
-          R"(<Style name="s">)" + repeat(R"(<DataPostProc algorithm="add_dataobject" name="m" a="1"/>)", 9) + "</Style>",
-          R"(<Style name="s"><DataPostProc algorithm="add_dataobject" name="m" a="inf"/></Style>)",
-          // Values read with atoi must be whole numbers: 20000e-3 is 20 as a number, but atoi reads 20000
-          R"(<Style name="s"><SmoothingFilter>20000e-3</SmoothingFilter></Style>)",
-          R"(<Style name="s"><Stippling distancex="100000e-3"/></Style>)",
-          R"(<Style name="s"><RenderSettings striding="0.5"/></Style>)",
-          R"(<Legend name="l" type="colorRange"><palette index="100000e-3" red="0" green="0" blue="0"/></Legend>)",
-          // Malformed values
-          R"(<Style name="s"><ContourLine linecolor="red"/></Style>)",
-          R"(<Style name="s"><Min>abc</Min></Style>)",
-          R"(<Style name="s"><Min>nan</Min></Style>)",
-          R"(<Style name="s"><Max>inf</Max></Style>)",
-          R"(<Style name="s"><ContourLine classes="0.1,abc"/></Style>)",
-          R"(<Style name=")" + std::string(2000, 'x') + R"("/>)",
-          R"(<Style name="s"><ShadeInterval>inf</ShadeInterval></Style>)",
-          R"(<Style name="s"><ShadeInterval>-1</ShadeInterval></Style>)",
-          R"(<Style name="s"><Log>-10</Log></Style>)",
-          // drawContour has one bit per ContourLine
-          R"(<Style name="s">)" + repeat(R"(<ContourLine interval="0.1"/>)", 33) + "</Style>",
-          // A legend that is neither configured nor in the STYLESHEET
-          R"(<Style name="s"><Legend>does_not_exist</Legend></Style>)",
-          // Only the text before a comment is read as value, so it must be the text that is checked
-          R"(<Style name="s"><SmoothingFilter>100000<!---->e-4</SmoothingFilter></Style>)",
-          R"(<Style name="s"><ContourIntervalL>-1<!---->e-999</ContourIntervalL></Style>)",
-          // Every IncludeStyle adds the included elements again
-          R"(<Style name="s">)" + repeat(R"(<IncludeStyle name="testdata_style_manycontours"/>)", 5) + "</Style>",
-      }),
-      false);
+  CHECK_STYLESHEETS((std::vector<std::string>{
+                        // Only Style and Legend elements may be sent, and only one Style
+                        R"(<Layer type="database"><FilePath>/etc</FilePath><Variable>x</Variable></Layer>)",
+                        R"(<Style name="a"/><Style name="b"/>)",
+                        R"(<Style name=)",
+                        // File access and other layers
+                        R"(<Style name="s"><DataPostProc algorithm="addfeatures" a="/etc/passwd"/></Style>)",
+                        R"(<Style name="s"><DataPostProc algorithm="include_layer" name="testdata"/></Style>)",
+                        R"(<Style name="s"><DataPostProc algorithm="pointsfromgrid" name="x"/></Style>)",
+                        R"(<Style name="s"><DataPostProc algorithm="convert_units" name="x"/></Style>)",
+                        R"(<Style name="s"><Point fontfile="/etc/passwd"/></Style>)",
+                        R"(<Style name="s"><Point symbol="/etc/passwd"/></Style>)",
+                        R"(<Style name="s"><Point file="{ADAGUC_PATH}data/symbols/marker.png"/></Style>)",
+                        R"(<Style name="s"><FeatureInterval labelfontfile="/etc/passwd"/></Style>)",
+                        R"(<Legend name="l" type="svg" file="/etc/passwd"/>)",
+                        // Applied to strings and integers too, so no safe format exists
+                        R"(<Style name="s"><FeatureInterval labelpropertyformat="%s"/></Style>)",
+                        // printf formats from a STYLESHEET are accepted, but their length is limited
+                        R"(<Style name="s"><ContourLine textformatting=")" + repeat("%f", 33) + R"("/></Style>)",
+                        // IncludeStyle of a style that is not configured, like the STYLESHEET style itself
+                        R"(<Style name="s"><IncludeStyle name="s"/></Style>)",
+                        R"(<Style name="s"><IncludeStyle name="does_not_exist"/></Style>)",
+                        // Unknown elements, attributes and markup
+                        R"(<Style name="s"><Foo/></Style>)",
+                        R"(<Style name="s"><ContourLine foo="1"/></Style>)",
+                        R"(<Style name="s"><?php echo 1; ?></Style>)",
+                        R"(<Configuration foo="1"><Style name="s"/></Configuration>)",
+                        R"(<?xml version="1.0"?><!DOCTYPE Configuration [<!ENTITY x "y">]><Configuration><Style name="&x;"/></Configuration>)",
+                        // Regex with back references
+                        R"(<Style name="s"><FeatureInterval match="\(a*\)*\1"/></Style>)",
+                        // Values that make loops endless or huge
+                        R"(<Style name="s"><Stippling distancex="-5"/></Style>)",
+                        R"(<Style name="s"><SmoothingFilter>1000</SmoothingFilter></Style>)",
+                        R"(<Style name="s"><RenderSettings striding="0"/></Style>)",
+                        R"(<Style name="s"><ContourLine interval="0"/></Style>)",
+                        R"(<Style name="s"><ContourLine interval="-1"/></Style>)",
+                        R"(<Style name="s"><ContourLine width="1e9"/></Style>)",
+                        R"(<Legend name="l" type="colorRange"><palette index="2000000000" red="0" green="0" blue="0"/></Legend>)",
+                        R"(<Legend name="l" type="interval"><palette min="0" max="2000000000" red="0" green="0" blue="0"/></Legend>)",
+                        // Every DataPostProc goes over the whole grid, and add_dataobject allocates a grid
+                        R"(<Style name="s">)" + repeat(R"(<DataPostProc algorithm="add_dataobject" name="m" a="1"/>)", 9) + "</Style>",
+                        R"(<Style name="s"><DataPostProc algorithm="add_dataobject" name="m" a="inf"/></Style>)",
+                        // Values read with atoi must be whole numbers: 20000e-3 is 20 as a number, but atoi reads 20000
+                        R"(<Style name="s"><SmoothingFilter>20000e-3</SmoothingFilter></Style>)",
+                        R"(<Style name="s"><Stippling distancex="100000e-3"/></Style>)",
+                        R"(<Style name="s"><RenderSettings striding="0.5"/></Style>)",
+                        R"(<Legend name="l" type="colorRange"><palette index="100000e-3" red="0" green="0" blue="0"/></Legend>)",
+                        // Malformed values
+                        R"(<Style name="s"><ContourLine linecolor="red"/></Style>)",
+                        R"(<Style name="s"><Min>abc</Min></Style>)",
+                        R"(<Style name="s"><Min>nan</Min></Style>)",
+                        R"(<Style name="s"><Max>inf</Max></Style>)",
+                        R"(<Style name="s"><ContourLine classes="0.1,abc"/></Style>)",
+                        R"(<Style name=")" + std::string(2000, 'x') + R"("/>)",
+                        R"(<Style name="s"><ShadeInterval>inf</ShadeInterval></Style>)",
+                        R"(<Style name="s"><ShadeInterval>-1</ShadeInterval></Style>)",
+                        R"(<Style name="s"><Log>-10</Log></Style>)",
+                        // drawContour has one bit per ContourLine
+                        R"(<Style name="s">)" + repeat(R"(<ContourLine interval="0.1"/>)", 33) + "</Style>",
+                        // A legend that is neither configured nor in the STYLESHEET
+                        R"(<Style name="s"><Legend>does_not_exist</Legend></Style>)",
+                        // Only the text before a comment is read as value, so it must be the text that is checked
+                        R"(<Style name="s"><SmoothingFilter>100000<!---->e-4</SmoothingFilter></Style>)",
+                        R"(<Style name="s"><ContourIntervalL>-1<!---->e-999</ContourIntervalL></Style>)",
+                        // Every IncludeStyle adds the included elements again
+                        R"(<Style name="s">)" + repeat(R"(<IncludeStyle name="testdata_style_manycontours"/>)", 5) + "</Style>",
+                    }),
+                    false);
 }
 
 TEST(CServerParams, applyStyleSheetAcceptsAllowedContent) {
-  CHECK_STYLESHEETS(
-      (std::vector<std::string>{
-          R"(<Style name="s"><Legend>rainbow</Legend><Min>0</Min><Max>0.5</Max></Style>)",
-          R"(<?xml version="1.0"?><Configuration><Style name="s"/></Configuration>)",
-          // Legends in the STYLESHEET may be used by its style, and replace a configured legend with the same name
-          R"(<Legend name="l" type="colorRange"><palette index="0" red="0" green="0" blue="0"/></Legend><Style name="s"><Legend>l</Legend></Style>)",
-          R"(<Legend name="rainbow" type="colorRange"><palette index="0" red="0" green="0" blue="0"/></Legend>)",
-          // A configured style may be included, also by a STYLESHEET style with the same name
-          R"(<Style name="testdata_style_manycontours"><IncludeStyle name="testdata_style_manycontours"/></Style>)",
-          // The limits themselves
-          R"(<Style name="s">)" + repeat(R"(<ContourLine interval="0.1"/>)", 32) + "</Style>",
-          R"(<Style name="s">)" + repeat(R"(<DataPostProc algorithm="add_dataobject" name="m" a="1"/>)", 8) + "</Style>",
-          R"(<Style name="s">)" + repeat(R"(<IncludeStyle name="testdata_style_manycontours"/>)", 4) + "</Style>",
-          R"(<Style name="s"><ContourLine textformatting=")" + repeat("%f", 32) + R"("/></Style>)",
-          // Values read with atoi accept whole numbers with an optional sign and surrounding whitespace
-          R"(<Style name="s"><SmoothingFilter> 20 </SmoothingFilter></Style>)",
-          R"(<Style name="s"><Stippling distancex="+10" distancey="10" discradius="2"/></Style>)",
-          R"(<Legend name="l" type="colorRange"><palette index="0" red="0" green="0" blue="0" alpha="-1"/></Legend>)",
-      }),
-      true);
+  CHECK_STYLESHEETS((std::vector<std::string>{
+                        R"(<Style name="s"><Legend>rainbow</Legend><Min>0</Min><Max>0.5</Max></Style>)",
+                        R"(<?xml version="1.0"?><Configuration><Style name="s"/></Configuration>)",
+                        // Legends in the STYLESHEET may be used by its style, and replace a configured legend with the same name
+                        R"(<Legend name="l" type="colorRange"><palette index="0" red="0" green="0" blue="0"/></Legend><Style name="s"><Legend>l</Legend></Style>)",
+                        R"(<Legend name="rainbow" type="colorRange"><palette index="0" red="0" green="0" blue="0"/></Legend>)",
+                        // A configured style may be included, also by a STYLESHEET style with the same name
+                        R"(<Style name="testdata_style_manycontours"><IncludeStyle name="testdata_style_manycontours"/></Style>)",
+                        // The limits themselves
+                        R"(<Style name="s">)" + repeat(R"(<ContourLine interval="0.1"/>)", 32) + "</Style>",
+                        R"(<Style name="s">)" + repeat(R"(<DataPostProc algorithm="add_dataobject" name="m" a="1"/>)", 8) + "</Style>",
+                        R"(<Style name="s">)" + repeat(R"(<IncludeStyle name="testdata_style_manycontours"/>)", 4) + "</Style>",
+                        R"(<Style name="s"><ContourLine textformatting=")" + repeat("%f", 32) + R"("/></Style>)",
+                        // Values read with atoi accept whole numbers with an optional sign and surrounding whitespace
+                        R"(<Style name="s"><SmoothingFilter> 20 </SmoothingFilter></Style>)",
+                        R"(<Style name="s"><Stippling distancex="+10" distancey="10" discradius="2"/></Style>)",
+                        R"(<Legend name="l" type="colorRange"><palette index="0" red="0" green="0" blue="0" alpha="-1"/></Legend>)",
+                    }),
+                    true);
 }
 
 TEST(CServerParams, applyStyleSheetOnlyAllowsPngFilesInSymbolDirectories) {
@@ -1078,8 +1081,8 @@ TEST(CServerParams, applyStyleSheetOnlyAllowsPngFilesInSymbolDirectories) {
   fs::path root = fs::temp_directory_path() / ("testadagucserver_symbols_" + std::to_string(getpid()));
   fs::remove_all(root);
   for (const char *dir: {"adaguc/data/symbols", "adaguc/data/resources/icons", "datasets/sub"}) fs::create_directories(root / dir);
-  for (const char *file: {"adaguc/data/symbols/marker.png", "adaguc/data/resources/icons/icon.png", "adaguc/data/resources/locations.geojson", "datasets/sub/symbol.png",
-                          "datasets/symbol.png", "datasets/dataset.xml", "outside.png"}) {
+  for (const char *file: {"adaguc/data/symbols/marker.png", "adaguc/data/resources/icons/icon.png", "adaguc/data/resources/locations.geojson", "datasets/sub/symbol.png", "datasets/symbol.png",
+                          "datasets/dataset.xml", "outside.png"}) {
     std::ofstream(root / file) << "x";
   }
   fs::create_symlink(root / "outside.png", root / "adaguc/data/symbols/link.png");
@@ -1096,18 +1099,69 @@ TEST(CServerParams, applyStyleSheetOnlyAllowsPngFilesInSymbolDirectories) {
     }
     return styleSheets;
   };
-  std::string refused = unexpectedStyleSheets(withFile({"{ADAGUC_PATH}data/symbols/marker.png", "{ADAGUC_PATH}data/resources/icons/icon.png",
-                                                        "{ADAGUC_DATASET_DIR}/sub/symbol.png", "{ADAGUC_DATASET_DIR}/symbol.png"}),
-                                              true);
-  std::string allowed = unexpectedStyleSheets(withFile({"/etc/passwd", "/", "{ADAGUC_PATH}data/symbols/../../../../../etc/passwd", "{ADAGUC_PATH}data/symbols/does_not_exist.png",
-                                                        "{ADAGUC_PATH}data/resources/locations.geojson", "{ADAGUC_PATH}data/symbols/../../outside.png",
-                                                        "{ADAGUC_PATH}data/symbols/link.png", "{ADAGUC_DATASET_DIR}/dataset.xml", "{ADAGUC_DATASET_DIR}/../outside.png"}),
-                                              false);
+  std::string refused = unexpectedStyleSheets(
+      withFile({"{ADAGUC_PATH}data/symbols/marker.png", "{ADAGUC_PATH}data/resources/icons/icon.png", "{ADAGUC_DATASET_DIR}/sub/symbol.png", "{ADAGUC_DATASET_DIR}/symbol.png"}), true);
+  std::string allowed = unexpectedStyleSheets(
+      withFile({"/etc/passwd", "/", "{ADAGUC_PATH}data/symbols/../../../../../etc/passwd", "{ADAGUC_PATH}data/symbols/does_not_exist.png", "{ADAGUC_PATH}data/resources/locations.geojson",
+                "{ADAGUC_PATH}data/symbols/../../outside.png", "{ADAGUC_PATH}data/symbols/link.png", "{ADAGUC_DATASET_DIR}/dataset.xml", "{ADAGUC_DATASET_DIR}/../outside.png"}),
+      false);
 
   adagucPath.empty() ? unsetenv("ADAGUC_PATH") : setenv("ADAGUC_PATH", adagucPath.c_str(), 1);
   datasetDir.empty() ? unsetenv("ADAGUC_DATASET_DIR") : setenv("ADAGUC_DATASET_DIR", datasetDir.c_str(), 1);
   fs::remove_all(root);
   if (!(refused + allowed).empty()) FAIL((refused + allowed).c_str());
+}
+
+static CServerConfig::XMLE_Dimension makeCfgDim(const std::string &serviceName, const std::string &cdfName, const std::string &units, const std::string &type = "dimtype_none") {
+  CServerConfig::XMLE_Dimension cfgDim;
+  cfgDim.elementValue = serviceName;
+  cfgDim.attr.name = cdfName;
+  cfgDim.attr.units = units;
+  cfgDim.attr.type = type;
+  return cfgDim;
+}
+
+TEST(byServiceName, DimKind) {
+  CHECK(getDimKindForServiceName("time") == DimKind::Time);
+  CHECK(getDimKindForServiceName("reference_time") == DimKind::ReferenceTime);
+  CHECK(getDimKindForServiceName("forecast_reference_time") == DimKind::ReferenceTime);
+  CHECK(getDimKindForServiceName("elevation") == DimKind::Normal);
+  CHECK(getDimKindForServiceName("validtime") == DimKind::Normal);
+}
+
+TEST(configuredDimension, DimKind) {
+  // As made by autoconfigure, whatever the NetCDF name
+  CHECK(getDimKind(makeCfgDim("time", "valid", "ISO8601")) == DimKind::Time);
+  CHECK(getDimKind(makeCfgDim("reference_time", "frt", "ISO8601")) == DimKind::ReferenceTime);
+  // A service name for time without ISO8601 units falls back to the NetCDF name
+  CHECK(getDimKind(makeCfgDim("reference_time", "frt", "")) == DimKind::Normal);
+  CHECK(getDimKind(makeCfgDim("time", "time", "seconds since 1970-01-01")) == DimKind::Time);
+  // NetCDF name
+  CHECK(getDimKind(makeCfgDim("run", "forecast_reference_time", "")) == DimKind::ReferenceTime);
+  CHECK(getDimKind(makeCfgDim("validtime", "validtime", "ISO8601")) == DimKind::Time);
+  CHECK(getDimKind(makeCfgDim("validtime", "validtime", "")) == DimKind::Normal);
+  // The type attribute
+  CHECK(getDimKind(makeCfgDim("valid", "valid", "", "dimtype_time")) == DimKind::Time);
+  CHECK(getDimKind(makeCfgDim("run", "run", "", "dimtype_reference_time")) == DimKind::ReferenceTime);
+  // Not a time dimension
+  CHECK(getDimKind(makeCfgDim("elevation", "height", "m", "dimtype_vertical")) == DimKind::Normal);
+  CHECK(getDimKind(makeCfgDim("member", "member", "ISO8601")) == DimKind::Normal);
+}
+
+TEST(layerMetadataDimension, DimKind) {
+  LayerMetadataDim dim;
+  dim.type = "dimtype_none";
+  dim.serviceName = "reference_time";
+  dim.cdfName = "frt";
+  dim.units = "ISO8601";
+  CHECK(getDimKind(dim) == DimKind::ReferenceTime);
+  dim.serviceName = "time";
+  dim.cdfName = "time";
+  CHECK(getDimKind(dim) == DimKind::Time);
+  dim.serviceName = "elevation";
+  dim.cdfName = "height";
+  dim.units = "m";
+  CHECK(getDimKind(dim) == DimKind::Normal);
 }
 
 // A base64 encoded STYLESHEET, optionally raw deflate, zlib or gzip compressed, is checked like the same stylesheet in XML
@@ -1129,7 +1183,8 @@ TEST(CServerParams, applyStyleSheetBase64) {
                         "swkuqcxJVchLzE21VapQsrMJSs1LSS0KTi0pycxLL1YoAnMzMvNKbJVSMouTi1JLUpNzEouLU4uV9O1s9MHa7QA=",
                         // The first one after an XML comment, raw deflate in two blocks: the compressed data starts with '<' (0x3C, a
                         // non-final dynamic block), so it must not be taken for uncompressed XML
-                        "PE2HDYBACFwFB2AD4y72Xt6u03uA_wkh1zjiiJmGcaKyovt5Pex6mhfZ-0Fpps66CT8vjYgAKy-UIQEXG1wcFzLQBOLKCcbUTasSovjzv7Mq5w38CSJOgVFvxZZhTj4AAAD__7MJLqnMSVXIS8xNtVUqVrKz8UlNT81LsStKzMxLyi-30YfybXwz8-wMbPRBlI1vYoWdgZ4pkAdk2OiDjbADAA",
+                        "PE2HDYBACFwFB2AD4y72Xt6u03uA_wkh1zjiiJmGcaKyovt5Pex6mhfZ-0Fpps66CT8vjYgAKy-UIQEXG1wcFzLQBOLKCcbUTasSovjzv7Mq5w38CSJOgVFvxZZhTj4AAAD__"
+                        "7MJLqnMSVXIS8xNtVUqVrKz8UlNT81LsStKzMxLyi-30YfybXwz8-wMbPRBlI1vYoWdgZ4pkAdk2OiDjbADAA",
                         // The first one without compression
                         "PFN0eWxlIG5hbWU9InMiPjxMZWdlbmQ+cmFpbmJvdzwvTGVnZW5kPjxNaW4+MDwvTWluPjxNYXg+MC41PC9NYXg+PC9TdHlsZT4=",
                         // <Style name="s0">... without compression and padding, ending with a '+' that was not url encoded

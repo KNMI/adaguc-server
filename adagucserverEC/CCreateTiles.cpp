@@ -127,8 +127,8 @@ int CCreateTiles::createTilesForFile(CDataSource *baseDataSource, int, std::stri
     CDBError("Unable to open input file for tiles: %s", dataSourceToTile->getFileName().c_str());
     return 1;
   }
-  // Enable cache for the variable to tile, to speed up reading data for each tile.
-  dataSourceToTile->getFirstAvailableDataObject()->cdfVariable->enableCache = true;
+  // Enable cache for the variable to tile, to speed up reading data for each tile. Not with optimizeextent: each tile reads its own part.
+  dataSourceToTile->getFirstAvailableDataObject()->cdfVariable->enableCache = tileSettings.attr.optimizeextent != "true";
   // Extract time and set it.
   try {
     auto var = dataSourceToTile->getFirstAvailableDataObject()->cdfObject->getVariableNE("time");
@@ -172,6 +172,8 @@ int CCreateTiles::createTilesForFile(CDataSource *baseDataSource, int, std::stri
   srvParam->WCS_GoNative = false;
   srvParam->geoParams.width = atoi(tileSettings.attr.tilewidthpx.c_str());
   srvParam->geoParams.height = atoi(tileSettings.attr.tileheightpx.c_str());
+  // The tile size is given, so the writer must not calculate its own
+  srvParam->dFound_WidthOrHeight = true;
 
   int index = 0;
   std::string suffix = CT::printf("_tmp%d", getpid());

@@ -20,6 +20,7 @@
 #include "Types/GeoParameters.h"
 #include "CCDFNetCDFIO.h"
 #include "CTime.h"
+#include <algorithm>
 
 static const bool CNetCDFDataWriter_DEBUG = false;
 
@@ -200,7 +201,7 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
       }
 
       /* CRS is provided, but not RESX+RESY or HEIGHT+WIDTH, calculate here */
-      if (srvParam->dfResX == 0 && srvParam->dfResY == 0 && srvParam->geoParams.width == 1 && srvParam->geoParams.height == 1) {
+      if (srvParam->dfResX == 0 && srvParam->dfResY == 0 && !srvParam->dFound_WidthOrHeight) {
         CDBDebug("CRS is provided, but not RESX+RESY or HEIGHT+WIDTH, calculate it");
         CImageWarper warper;
         dataSource->srvParams = this->srvParam;
@@ -483,14 +484,14 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
     destVar->setType(sourceVar->getType());
     size_t varSize = 1;
     for (size_t i = 0; i < sourceVar->dimensionlinks.size(); i++) {
-      CDF::Dimension *d = destCDFObject->getDimensionNE(sourceVar->dimensionlinks[i]->name.c_str());
-      if (d == NULL) {
-        if (i == (sourceVar->dimensionlinks.size() - 1) - 0) {
-          d = projectionDimX;
-        }
-        if (i == (sourceVar->dimensionlinks.size() - 1) - 1) {
-          d = projectionDimY;
-        }
+      // The last two dimensions are y and x, as addData writes them
+      CDF::Dimension *d = NULL;
+      if (i == (sourceVar->dimensionlinks.size() - 1) - 0) {
+        d = projectionDimX;
+      } else if (i == (sourceVar->dimensionlinks.size() - 1) - 1) {
+        d = projectionDimY;
+      } else {
+        d = destCDFObject->getDimensionNE(sourceVar->dimensionlinks[i]->name.c_str());
       }
       if (d == NULL) {
         CDBError("Unable to add dimension nr %lu, name[%s]", i, sourceVar->dimensionlinks[i]->name.c_str());
@@ -510,8 +511,17 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
 
       varSize *= d->getSize();
     }
-    if (dataSource->swapXYDimensions) {
-      std::swap(destVar->dimensionlinks[0], destVar->dimensionlinks[1]);
+
+    // addData writes the steps in the order of the required dimensions, so the variable needs its dimensions in that order
+    if (destVar->dimensionlinks.size() > 2) {
+      auto placeInRequiredDims = [dataSource](const CDF::Dimension *dimension) {
+        for (size_t d = 0; d < dataSource->requiredDims.size(); d++) {
+          if (dataSource->requiredDims[d].netCDFDimName == dimension->name) return (int)d;
+        }
+        return -1;
+      };
+      std::stable_sort(destVar->dimensionlinks.begin(), destVar->dimensionlinks.end() - 2,
+                       [&placeInRequiredDims](const CDF::Dimension *a, const CDF::Dimension *b) { return placeInRequiredDims(a) < placeInRequiredDims(b); });
     }
 
     if (CNetCDFDataWriter_DEBUG) {
@@ -617,7 +627,8 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       }
     }
 
-    if (optimizeExtentForTiles) {
+    // Not for a grid that is put in the order of -180 to 180 after it is read
+    if (optimizeExtentForTiles && dataSource->useLonTransformation == -1) {
       usePixelExtent = true;
     }
 
@@ -647,17 +658,13 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       }
       status = reader.openExtent(dataSource, CNETCDFREADER_MODE_OPEN_EXTENT, PXExtentBasedOnSource);
 
-      /* Check if there is any data in the found grid */
-      if (dataSource->statistics == NULL) {
-        dataSource->statistics = new Statistics();
-        dataSource->statistics->calculate(dataSource);
+      /* Check if there is any data in the found grid. Not kept in the data source: these are statistics of a part of the grid. */
+      Statistics extentStatistics;
+      extentStatistics.calculate(dataSource);
+      if (verbose) {
+        CDBDebug("min %f, max %f samples %lu", extentStatistics.min, extentStatistics.max, extentStatistics.getNumSamples());
       }
-      if (dataSource->statistics != NULL) {
-        if (verbose) {
-          CDBDebug("min %f, max %f samples %lu", dataSource->statistics->min, dataSource->statistics->max, dataSource->statistics->getNumSamples());
-        }
-        if (dataSource->statistics->getNumSamples() == 0) return 1;
-      }
+      if (extentStatistics.getNumSamples() == 0) return 1;
     } else {
       if (verbose) {
         CDBDebug("Reading datafield");
@@ -934,7 +941,7 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
 
 #define RENDER(CDFTYPE, CPPTYPE)                                                                                                                                                                       \
   if (dataType == CDFTYPE)                                                                                                                                                                             \
-    genericDataWarper->render<CPPTYPE>(args, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_nearest<CPPTYPE>(x, y, val, warperState, settings); });
+    genericDataWarper->renderRepeatingWorld<CPPTYPE>(args, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_nearest<CPPTYPE>(x, y, val, warperState, settings); });
         ENUMERATE_OVER_CDFTYPES(RENDER)
 #undef RENDER
       }
@@ -945,7 +952,7 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
 
 #define RENDER(CDFTYPE, CPPTYPE)                                                                                                                                                                       \
   if (dataType == CDFTYPE)                                                                                                                                                                             \
-    genericDataWarper->render<CPPTYPE>(args, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_avg_rgb<CPPTYPE>(x, y, val, warperState, settings); });
+    genericDataWarper->renderRepeatingWorld<CPPTYPE>(args, [&settings](int x, int y, CPPTYPE val, GDWState &warperState) { return drawFunction_avg_rgb<CPPTYPE>(x, y, val, warperState, settings); });
         ENUMERATE_OVER_CDFTYPES(RENDER)
 #undef RENDER
       }
