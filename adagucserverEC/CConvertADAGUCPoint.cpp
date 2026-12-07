@@ -493,7 +493,7 @@ int CConvertADAGUCPoint::convertADAGUCPointData(CDataSource *dataSource, int mod
 
     auto getKeyAndDescription = [](const CDF::Variable *variable) -> CKeyValueDescriptionPair {
       CDF::Attribute *longName = variable->getAttributeNE("long_name");
-      return {.key = variable->name, .description = longName != nullptr ? (const char *)longName->data : variable->name, .value = ""};
+      return {.key = variable->name, .description = longName != nullptr ? longName->toString() : variable->name, .value = ""};
     };
 
     std::vector<CKeyValueDescriptionPair> pointVarKeyDesc;
