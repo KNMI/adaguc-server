@@ -1,5 +1,7 @@
 **Version X.Y.Z**
 
+**Version 10.2.0 - 2026-12-07**
+
 - Fixed requests without reprojection for fewer pixels than the data has cells (WCS, EDR cube with `crs=native`, zoomed out WMS): every pixel gets the source cell at its centre.
 - Fixed WCS GetCoverage as NetCDF (and the EDR cube) with several time steps and levels: values could be at the wrong time and level, depending on the order of the dimensions in the file.
 - Fixed WCS GetCoverage (and the EDR cube) for a bbox beyond 180 degrees east or west, or beyond the edge of the world in Mercator: that part had no values.
