@@ -45,7 +45,7 @@ def make_app(body: bytes, media_type: str, chunks: int = 1):
 
         return StreamingResponse(parts(), media_type=media_type)
 
-    app.add_middleware(ContentTypeBasedBrotli, gzip_fallback=True)
+    app.add_middleware(ContentTypeBasedBrotli)
     return app
 
 

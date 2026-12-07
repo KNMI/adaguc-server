@@ -1,11 +1,10 @@
-"""This middleware extends the BrotliMiddleware but makes it content type aware"""
+"""Middleware that brotli compresses responses, depending on their content type, with gzip as fallback"""
 
 import anyio
 import anyio.lowlevel
 import anyio.to_thread
 from adaguc.CGIRunner import MAX_PARALLEL_PROCESSES
 from brotli import Compressor
-from brotli_asgi import BrotliMiddleware
 from starlette.datastructures import Headers
 from starlette.middleware.gzip import GZipResponder, IdentityResponder
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -13,6 +12,12 @@ from .is_br_encoding_needed import requires_encoding
 
 # The default level 9 is about ten times slower than 6 for a few percent smaller responses, e.g. 2.6s instead of 0.23s for 13MB of CoverageJSON
 GZIP_COMPRESSLEVEL = 6
+
+# Quality 5 is about two times slower than 4 for a percent smaller responses, e.g. 0.35s instead of 0.18s for 17MB of JSON numbers
+BROTLI_QUALITY = 4
+
+# Responses smaller than this number of bytes are not compressed
+MINIMUM_SIZE = 400
 
 # Body chunks from this size on are compressed in a worker thread, like Starlette does for gzip. Compressing them on the
 # event loop stalls every other request and the fork server health check, which then restarts a healthy fork server.
@@ -62,17 +67,11 @@ class ContentTypeBasedBrotliResponder(IdentityResponder):
         app: ASGIApp,
         minimum_size: int,
         quality: int,
-        mode: int,
-        lgwin: int,
-        lgblock: int,
         thread_minimum_size: int = BROTLI_THREAD_MINIMUM_SIZE,
     ) -> None:
         # The content type check is done by requires_encoding, not by the exclude list of IdentityResponder
         super().__init__(app, minimum_size, exclude_content_types=())
         self.quality = quality
-        self.mode = mode
-        self.lgwin = lgwin
-        self.lgblock = lgblock
         self.thread_minimum_size = thread_minimum_size
         self._compressor: Compressor | None = None
 
@@ -91,33 +90,29 @@ class ContentTypeBasedBrotliResponder(IdentityResponder):
 
     def _compress_body(self, body: bytes, more_body: bool) -> bytes:
         if self._compressor is None:
-            self._compressor = Compressor(quality=self.quality, mode=self.mode, lgwin=self.lgwin, lgblock=self.lgblock)
+            self._compressor = Compressor(quality=self.quality)
         if more_body:
             return self._compressor.process(body) + self._compressor.flush()
         return self._compressor.process(body) + self._compressor.finish()
 
 
-class ContentTypeBasedBrotli(BrotliMiddleware):
-    """This middleware extends the BrotliMiddleware but makes it content type aware"""
+class ContentTypeBasedBrotli:
+    """Brotli compresses responses whose content type needs it, see requires_encoding. Clients that do not accept brotli get
+    gzip. Responses smaller than MINIMUM_SIZE bytes are not compressed."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Only difference is use of ContentTypeBasedBrotliResponder"""
-        if self._is_handler_excluded(scope) or scope["type"] != "http":
+        if scope["type"] != "http":
             return await self.app(scope, receive, send)
         accepted_encodings = get_accepted_encodings(Headers(scope=scope))
         if "br" in accepted_encodings:
-            br_responder = ContentTypeBasedBrotliResponder(
-                self.app,
-                self.minimum_size,
-                self.quality,
-                self.mode,
-                self.lgwin,
-                self.lgblock,
-            )
+            br_responder = ContentTypeBasedBrotliResponder(self.app, MINIMUM_SIZE, quality=BROTLI_QUALITY)
             await br_responder(scope, receive, send)
             return
-        if self.gzip_fallback and "gzip" in accepted_encodings:
-            gzip_responder = GZipResponder(self.app, self.minimum_size, compresslevel=GZIP_COMPRESSLEVEL)
+        if "gzip" in accepted_encodings:
+            gzip_responder = GZipResponder(self.app, MINIMUM_SIZE, compresslevel=GZIP_COMPRESSLEVEL)
             await gzip_responder(scope, receive, send)
             return
         await self.app(scope, receive, send)

@@ -11,6 +11,7 @@ from fastapi import BackgroundTasks, logger
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
+from .ContentTypeBasedBrotli import BROTLI_QUALITY
 from .is_br_encoding_needed import requires_encoding
 
 ADAGUC_REDIS = os.environ.get("ADAGUC_REDIS")
@@ -55,7 +56,7 @@ async def response_to_cache(redis_pool, request, headers, data, ex: int):
 
     entrytime = f"{calendar.timegm(datetime.now(timezone.utc).utctimetuple()):10d}".encode("utf-8")
     is_compression_needed = requires_encoding(headers)
-    compressed_data = brotli.compress(data, quality=4) if is_compression_needed else data
+    compressed_data = brotli.compress(data, quality=BROTLI_QUALITY) if is_compression_needed else data
     if len(compressed_data) < MAX_SIZE_FOR_CACHING:
         redis_client = redis.Redis(connection_pool=redis_pool)
         await redis_client.set(
