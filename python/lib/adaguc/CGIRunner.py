@@ -33,7 +33,9 @@ SCAN_EXITCODE_TIMEOUT = 124  # The process timed out
 
 
 ADAGUC_NUMPARALLELPROCESSES = int(os.getenv("ADAGUC_NUMPARALLELPROCESSES", "4"))
-sem = asyncio.Semaphore(max(ADAGUC_NUMPARALLELPROCESSES, 2))  # At least two, to allow for me layer metadata update
+# At least two, to allow for a layer metadata update. Also limits how many responses are brotli compressed in worker threads.
+MAX_PARALLEL_PROCESSES = max(ADAGUC_NUMPARALLELPROCESSES, 2)
+sem = asyncio.Semaphore(MAX_PARALLEL_PROCESSES)
 
 ON_POSIX = "posix" in sys.builtin_module_names
 

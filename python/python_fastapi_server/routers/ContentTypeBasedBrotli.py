@@ -3,6 +3,7 @@
 import anyio
 import anyio.lowlevel
 import anyio.to_thread
+from adaguc.CGIRunner import MAX_PARALLEL_PROCESSES
 from brotli import Compressor
 from brotli_asgi import BrotliMiddleware
 from starlette.datastructures import Headers
@@ -21,11 +22,12 @@ _brotli_capacity_limiter: anyio.lowlevel.RunVar[anyio.CapacityLimiter] = anyio.l
 
 
 def _get_brotli_capacity_limiter() -> anyio.CapacityLimiter:
-    """The capacity limiter for brotli compression in worker threads, separate from AnyIO's default one."""
+    """The capacity limiter for brotli compression in worker threads, separate from AnyIO's default one. Compression is CPU
+    bound, so it allows as many threads as there are adaguc processes, see ADAGUC_NUMPARALLELPROCESSES."""
     try:
         return _brotli_capacity_limiter.get()
     except LookupError:
-        limiter = anyio.CapacityLimiter(40)
+        limiter = anyio.CapacityLimiter(MAX_PARALLEL_PROCESSES)
         _brotli_capacity_limiter.set(limiter)
         return limiter
 
