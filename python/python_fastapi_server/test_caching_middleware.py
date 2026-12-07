@@ -7,13 +7,16 @@ Also tests that cached responses are stored brotli compressed for content types 
 import asyncio
 import json
 import os
+import threading
 from unittest.mock import patch
 from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
 from starlette.requests import Request as StarletteRequest
+import brotli
 import pytest
 from routers import caching_middleware
+from routers.ContentTypeBasedBrotli import BROTLI_THREAD_MINIMUM_SIZE
 
 
 @pytest.fixture(name="cache")
@@ -135,3 +138,56 @@ def test_uncompressed_covjson_in_cache_is_a_miss(fake_redis):
     fake_redis[caching_middleware.generate_key(request)] = f"{0:10d}{len(headers_json):06d}".encode("utf-8") + headers_json + COVJSON
 
     assert asyncio.run(caching_middleware.get_cached_response(None, request)) == (None, None, None)
+
+
+def test_large_responses_are_compressed_off_the_event_loop(fake_redis):
+    """Compressing or decompressing a large response on the event loop blocks all other requests and the fork server health check"""
+    threads = {}
+
+    def spy(function):
+        def call(data, **kwargs):
+            threads[function.__name__] = threading.current_thread()
+            return function(data, **kwargs)
+
+        return call
+
+    big_covjson = json.dumps({"type": "Coverage", "ranges": {"ta": {"values": [(i * 7919) % 100003 for i in range(300_000)]}}}).encode("utf-8")
+    request = make_request("/edr/collections/test/cube")
+
+    async def store_and_read():
+        await caching_middleware.response_to_cache(None, request, COVJSON_HEADERS, big_covjson, ex=60)
+        _, _, data = await caching_middleware.get_cached_response(None, request)
+        return threading.current_thread(), data
+
+    with patch.object(brotli, "compress", spy(brotli.compress)), patch.object(brotli, "decompress", spy(brotli.decompress)):
+        event_loop_thread, data = asyncio.run(store_and_read())
+
+    (cached,) = fake_redis.values()
+    assert BROTLI_THREAD_MINIMUM_SIZE <= len(cached) < len(big_covjson)
+    assert data == big_covjson
+    assert threads["compress"] is not event_loop_thread
+    assert threads["decompress"] is not event_loop_thread
+
+
+def test_small_responses_are_compressed_on_the_event_loop(fake_redis):  # pylint: disable=unused-argument
+    """A worker thread costs more than it saves for a small response"""
+    threads = []
+
+    def spy(function):
+        def call(data, **kwargs):
+            threads.append(threading.current_thread())
+            return function(data, **kwargs)
+
+        return call
+
+    request = make_request("/edr/collections/test/position")
+
+    async def store_and_read():
+        await caching_middleware.response_to_cache(None, request, COVJSON_HEADERS, COVJSON, ex=60)
+        await caching_middleware.get_cached_response(None, request)
+        return threading.current_thread()
+
+    with patch.object(brotli, "compress", spy(brotli.compress)), patch.object(brotli, "decompress", spy(brotli.decompress)):
+        event_loop_thread = asyncio.run(store_and_read())
+
+    assert threads == [event_loop_thread, event_loop_thread]

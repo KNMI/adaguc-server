@@ -3,8 +3,8 @@
 import anyio
 import anyio.lowlevel
 import anyio.to_thread
+import brotli
 from adaguc.CGIRunner import MAX_PARALLEL_PROCESSES
-from brotli import Compressor
 from starlette.datastructures import Headers
 from starlette.middleware.gzip import GZipResponder, IdentityResponder
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -19,7 +19,7 @@ BROTLI_QUALITY = 4
 # Responses smaller than this number of bytes are not compressed
 MINIMUM_SIZE = 400
 
-# Body chunks from this size on are compressed in a worker thread, like Starlette does for gzip. Compressing them on the
+# Bodies and body chunks from this size on are compressed in a worker thread, like Starlette does for gzip. Compressing them on the
 # event loop stalls every other request and the fork server health check, which then restarts a healthy fork server.
 BROTLI_THREAD_MINIMUM_SIZE = 128 * 1024
 
@@ -35,6 +35,24 @@ def _get_brotli_capacity_limiter() -> anyio.CapacityLimiter:
         limiter = anyio.CapacityLimiter(MAX_PARALLEL_PROCESSES)
         _brotli_capacity_limiter.set(limiter)
         return limiter
+
+
+async def run_brotli(function, data: bytes, *args):
+    """Calls function(data, *args) and returns its result. For data of at least BROTLI_THREAD_MINIMUM_SIZE bytes this is done in
+    a worker thread, so the event loop stays free. Meant for brotli compression and decompression, which release the GIL."""
+    if len(data) >= BROTLI_THREAD_MINIMUM_SIZE:
+        return await anyio.to_thread.run_sync(function, data, *args, limiter=_get_brotli_capacity_limiter())
+    return function(data, *args)
+
+
+async def brotli_compress(data: bytes) -> bytes:
+    """Brotli compresses data, in a worker thread if it is large"""
+    return await run_brotli(lambda body: brotli.compress(body, quality=BROTLI_QUALITY), data)
+
+
+async def brotli_decompress(data: bytes) -> bytes:
+    """Decompresses brotli compressed data, in a worker thread if it is large. Raises brotli.error if data is not brotli compressed."""
+    return await run_brotli(brotli.decompress, data)
 
 
 def get_accepted_encodings(headers: Headers) -> set[str]:
@@ -62,18 +80,10 @@ class ContentTypeBasedBrotliResponder(IdentityResponder):
 
     content_encoding = "br"
 
-    def __init__(
-        self,
-        app: ASGIApp,
-        minimum_size: int,
-        quality: int,
-        thread_minimum_size: int = BROTLI_THREAD_MINIMUM_SIZE,
-    ) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         # The content type check is done by requires_encoding, not by the exclude list of IdentityResponder
-        super().__init__(app, minimum_size, exclude_content_types=())
-        self.quality = quality
-        self.thread_minimum_size = thread_minimum_size
-        self._compressor: Compressor | None = None
+        super().__init__(app, MINIMUM_SIZE, exclude_content_types=())
+        self._compressor: brotli.Compressor | None = None
 
     async def send_with_compression(self, message: Message) -> None:
         if message["type"] == "http.response.start" and not requires_encoding(Headers(raw=message.get("headers", []))):
@@ -84,13 +94,11 @@ class ContentTypeBasedBrotliResponder(IdentityResponder):
         await super().send_with_compression(message)
 
     async def apply_compression(self, body: bytes, *, more_body: bool) -> bytes:
-        if len(body) >= self.thread_minimum_size:
-            return await anyio.to_thread.run_sync(self._compress_body, body, more_body, limiter=_get_brotli_capacity_limiter())
-        return self._compress_body(body, more_body)
+        return await run_brotli(self._compress_body, body, more_body)
 
     def _compress_body(self, body: bytes, more_body: bool) -> bytes:
         if self._compressor is None:
-            self._compressor = Compressor(quality=self.quality)
+            self._compressor = brotli.Compressor(quality=BROTLI_QUALITY)
         if more_body:
             return self._compressor.process(body) + self._compressor.flush()
         return self._compressor.process(body) + self._compressor.finish()
@@ -108,7 +116,7 @@ class ContentTypeBasedBrotli:
             return await self.app(scope, receive, send)
         accepted_encodings = get_accepted_encodings(Headers(scope=scope))
         if "br" in accepted_encodings:
-            br_responder = ContentTypeBasedBrotliResponder(self.app, MINIMUM_SIZE, quality=BROTLI_QUALITY)
+            br_responder = ContentTypeBasedBrotliResponder(self.app)
             await br_responder(scope, receive, send)
             return
         if "gzip" in accepted_encodings:
