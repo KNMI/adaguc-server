@@ -215,7 +215,7 @@ def get_edr_openapi() -> dict:
             version=edrApiApp.version,
             routes=edrApiApp.routes,
         )
-        for path_item in api.get("paths", {}).values():
+        for path, path_item in api.get("paths", {}).items():
             for operation in path_item.values():
                 responses = operation.get("responses", {}) if isinstance(operation, dict) else {}
                 if responses.pop("422", None) is not None:
@@ -223,6 +223,12 @@ def get_edr_openapi() -> dict:
                         "description": "A query parameter is missing or has an invalid value",
                         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EdrError"}}},
                     }
+                    if path.endswith("/cube"):
+                        # Only when the server has a limit, see get_max_cells in edr_cube.py
+                        responses["413"] = {
+                            "description": "The cube has more values than this server returns for a parameter",
+                            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/EdrError"}}},
+                        }
         schemas = api.setdefault("components", {}).setdefault("schemas", {})
         schemas.pop("HTTPValidationError", None)
         schemas.pop("ValidationError", None)

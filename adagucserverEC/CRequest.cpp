@@ -1001,6 +1001,18 @@ int CRequest::process_querystring() {
         dFound_Height = 1;
         srvParam->dFound_WidthOrHeight = true;
       }
+      // MAXCELLS: the largest number of cells of a WCS coverage, see CServerParams::wcsMaxCells. The EDR service sends it with the
+      // requests of a cube query, for its limit on the size of a cube.
+      if (uriKeyUpperCase == "MAXCELLS") {
+        char *end = nullptr;
+        long long maxCells = strtoll(uriValue.c_str(), &end, 10);
+        if (uriValue.empty() || *end != 0 || maxCells < 1) {
+          CDBError("ADAGUC Server: Parameter MAXCELLS should be a whole number of at least 1");
+          dErrorOccured = 1;
+        } else {
+          srvParam->wcsMaxCells = (size_t)maxCells;
+        }
+      }
       // RESX Parameters
       if (uriKeyUpperCase == "RESX") {
         srvParam->dfResX = atof(uriValue.c_str());
@@ -2525,13 +2537,22 @@ int CRequest::handleGetCoverageRequest(CDataSource *firstDataSource) {
       throw(__LINE__);
     }
 
-    for (int k = 0; k < firstDataSource->getNumTimeSteps(); k++) {
+    // A step is one value of every dimension: a time and a level, for example. The coverages of a request can have other numbers
+    // of steps, like one with levels and one without: each is written for its own steps.
+    int numberOfSteps = 0;
+    for (auto dataSource: dataSources) {
+      numberOfSteps = std::max(numberOfSteps, dataSource->getNumTimeSteps());
+    }
+    for (int k = 0; k < numberOfSteps; k++) {
+      std::vector<CDataSource *> dataSourcesOfStep;
       for (auto dataSource: dataSources) {
+        if (k >= dataSource->getNumTimeSteps()) continue;
         dataSource->setTimeStep(k);
+        dataSourcesOfStep.push_back(dataSource);
       }
 
       try {
-        status = wcsWriter->addData(dataSources);
+        status = wcsWriter->addData(dataSourcesOfStep);
       } catch (int e) {
         CDBError("Exception code %d", e);
         throw(__LINE__);

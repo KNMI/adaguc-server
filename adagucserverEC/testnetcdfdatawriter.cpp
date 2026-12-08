@@ -458,3 +458,41 @@ TEST(CNetCDFDataWriter, timeAndLevelValuesAreWhereTheDimensionsSay) {
     LONGS_EQUAL(0, wrong);
   }
 }
+
+// The same for a few cells of the grid, of which only a part is read then. The first time step and level in a file find that part;
+// the next ones in the same file read the same part, without opening the header for the whole grid again.
+TEST(CNetCDFDataWriter, timeAndLevelValuesOfAPartOfTheGrid) {
+  struct Part {
+    int firstColumn, firstRow, columns, rows;
+  };
+  for (StoredOrder order : {TimeHeightYX, HeightTimeYX, TimeHeightXY}) {
+    // One cell, as for a sounding, and 2 x 3 cells
+    for (const Part &part : {Part{6, 2, 1, 1}, Part{1, 4, 2, 3}}) {
+      const SourceGrid grid = {.columns = 9, .rows = 8, .left = -0.45, .bottom = -0.4, .times = 2, .levels = 3, .order = order};
+      Coverage coverage = getCoverage({.crs = NATIVE,
+                                       .left = grid.left + part.firstColumn * CELLSIZE,
+                                       .bottom = grid.bottom + part.firstRow * CELLSIZE,
+                                       .right = grid.left + (part.firstColumn + part.columns) * CELLSIZE,
+                                       .top = grid.bottom + (part.firstRow + part.rows) * CELLSIZE,
+                                       .width = part.columns,
+                                       .height = part.rows},
+                                      grid);
+      CHECK(coverage.ok);
+      CHECK(coverage.dimensions == "time,height,y,x");
+      // The rows of the output run from north to south or from south to north
+      bool northFirst = part.rows > 1 && coverage.y[0] > coverage.y[1];
+      int wrong = 0;
+      for (int time = 0; time < grid.times; time++) {
+        for (int level = 0; level < grid.levels; level++) {
+          for (int row = 0; row < part.rows; row++) {
+            for (int column = 0; column < part.columns; column++) {
+              float value = coverage.at(northFirst ? part.rows - 1 - row : row, column, time * grid.levels + level);
+              if (value != cellValue(time, level, part.firstRow + row, part.firstColumn + column)) wrong++;
+            }
+          }
+        }
+      }
+      LONGS_EQUAL(0, wrong);
+    }
+  }
+}

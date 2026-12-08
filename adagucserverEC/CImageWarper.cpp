@@ -30,6 +30,9 @@
 #include "Types/CPointTypes.h"
 #include "ProjCache.h"
 #include <algorithm>
+#include <map>
+#include <mutex>
+#include <tuple>
 #include <vector>
 #include <cmath>
 #include "CCDFTypes.h"
@@ -541,7 +544,27 @@ std::string CImageWarper::getProj4FromId(CDataSource *dataSource, const std::str
   return projectionId;
 }
 
+// The fixed projection of a projection string depends on that string only. It is asked for every time a file is opened, which is
+// once or more for every time step and level of a request, and finding it takes time: it is kept per projection string.
+static std::tuple<std::string, double> fixProjectionOf(const std::string &projectionString);
+
 std::tuple<std::string, double> CImageWarper::fixProjection(const std::string &projectionString) {
+  static std::mutex fixedProjectionsMutex;
+  static std::map<std::string, std::tuple<std::string, double>> fixedProjections;
+  {
+    std::lock_guard<std::mutex> lock(fixedProjectionsMutex);
+    auto found = fixedProjections.find(projectionString);
+    if (found != fixedProjections.end()) return found->second;
+  }
+  auto fixedProjection = fixProjectionOf(projectionString);
+  std::lock_guard<std::mutex> lock(fixedProjectionsMutex);
+  // A server that keeps running sees a small number of projections; this only guards against an endless number of them
+  if (fixedProjections.size() > 1000) fixedProjections.clear();
+  fixedProjections[projectionString] = fixedProjection;
+  return fixedProjection;
+}
+
+static std::tuple<std::string, double> fixProjectionOf(const std::string &projectionString) {
   CProj4ToCF trans;
   CDF::Variable var;
   int status = trans.convertProjToCF(&var, projectionString.c_str());

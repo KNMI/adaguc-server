@@ -1046,3 +1046,38 @@ class TestWCS:
         assert np.array_equal(values(half_world, 3 * half_world), world)
         # From 0 to one world wide gives the two halves of the world swapped
         assert np.array_equal(values(0, 2 * half_world), np.roll(world, -36, axis=1))
+
+    def test_WCSGetCoverage_more_than_one_coverage_in_one_file(self):
+        """
+        A GetCoverage request for more than one coverage gives one NetCDF file with a variable for each. Each coverage
+        has its own dimensions: here two variables of one file with their levels in other dimensions, of 3 and of 4
+        levels, and a variable of another file. Every variable is the same as in a request for that coverage alone.
+        The EDR cube asks for the parameters of a model this way, which opens their files once for all parameters.
+        """
+        env = make_adaguc_env("testcollection.xml", self.testresultspath, self.expectedoutputsspath)
+        update_db(env)
+        query = (
+            "DATASET=testcollection&SERVICE=WCS&REQUEST=GetCoverage&CRS=EPSG%3A4326&FORMAT=NetCDF4&BBOX=4,51,7,54&WIDTH=6&HEIGHT=5"
+            "&TIME=*&ELEVATION=*&DIM_HEIGHT=*&DIM_REFERENCE_TIME=*&COVERAGE="
+        )
+        coverages = {"testdata": "testdata", "testdata2": "testdata2", "packed_fillvalue": "packed"}
+
+        def get_coverage(names: str) -> netCDF4.Dataset:
+            status, data, _ = AdagucTestTools().runADAGUCServer(query + names, env=env)
+            assert status == 0
+            return netCDF4.Dataset("coverage.nc", memory=data)
+
+        with get_coverage(",".join(coverages)) as together:
+            assert together.variables["testdata"].dimensions[-3] != together.variables["testdata2"].dimensions[-3]
+            assert together.variables["testdata"].shape != together.variables["testdata2"].shape and together.variables["testdata"].size > 100
+            for coverage, variable in coverages.items():
+                with get_coverage(coverage) as alone:
+                    assert together.variables[variable].dimensions == alone.variables[variable].dimensions
+                    assert np.array_equal(np.ma.filled(together.variables[variable][:], np.nan), np.ma.filled(alone.variables[variable][:], np.nan), equal_nan=True)
+                    assert together.variables[variable].__dict__ == alone.variables[variable].__dict__
+                    for dimension in alone.variables[variable].dimensions:
+                        assert np.array_equal(together.variables[dimension][:], alone.variables[dimension][:])
+
+        # Two coverages of the same variable cannot be in one file: the request is refused
+        status, data, _ = AdagucTestTools().runADAGUCServer(query + "testdata,testdata", env=env)
+        assert status != 0 or not data.startswith(b"\x89HDF")

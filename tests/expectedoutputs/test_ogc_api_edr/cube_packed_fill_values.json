@@ -52,11 +52,13 @@
             },
             {
                 "coordinates": [
-                    "t"
+                    "z"
                 ],
                 "system": {
-                    "type": "TemporalRS",
-                    "calendar": "Gregorian"
+                    "type": "VerticalCRS",
+                    "description": {
+                        "en": "elevation"
+                    }
                 }
             }
         ]
@@ -76,7 +78,7 @@
             },
             "unit": {
                 "symbol": {
-                    "value": "unknown",
+                    "value": "m s-1",
                     "type": "http://www.opengis.net/def/uom/UCUM"
                 }
             }
