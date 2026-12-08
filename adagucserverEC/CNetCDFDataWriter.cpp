@@ -20,7 +20,6 @@
 #include "Types/GeoParameters.h"
 #include "CCDFNetCDFIO.h"
 #include "CTime.h"
-#include "handleTileRequest.h"
 #include <algorithm>
 #include "utils/sourceExtentToRead.h"
 #include <vector>
@@ -392,32 +391,9 @@ int CNetCDFDataWriter::init(CServerParams *srvParam, CDataSource *dataSource, in
         }
         double dfBBOX[4];
         for (int j = 0; j < 4; j++) dfBBOX[j] = dataSource->dfBBOX[j];
-        double sourceWidth = dataSource->dWidth;
-        double sourceHeight = dataSource->dHeight;
-        LayerMetadata sourceGrid;
-        const bool isTile = dataSource->cfgLayer->TileSettings.size() > 0 && dataSource->queryBBOX && dataSource->queryLevel > 0;
-        if (isTile) {
-          sourceGrid = getLayerMetadataFromDb(dataSource);
-        }
-        if (isTile && sourceGrid.width > 0 && sourceGrid.height > 0) {
-          // This file is a tile, a part of the source grid. The resolution must not depend on which tile comes first: it is that of
-          // the whole source grid, with the cells of the tiling level. These are twice as large for each next level.
-          double tileBBOX[4];
-          for (int j = 0; j < 4; j++) {
-            tileBBOX[j] = dataSource->dfBBOX[j];
-            dataSource->dfBBOX[j] = sourceGrid.dfBBOX[j];
-            dfBBOX[j] = sourceGrid.dfBBOX[j];
-          }
-          warper.findExtent(dataSource, dfBBOX);
-          for (int j = 0; j < 4; j++) dataSource->dfBBOX[j] = tileBBOX[j];
-          double numSourceCellsInTileCell = pow(2, dataSource->queryLevel - 1);
-          sourceWidth = sourceGrid.width / numSourceCellsInTileCell;
-          sourceHeight = sourceGrid.height / numSourceCellsInTileCell;
-        } else {
-          warper.findExtent(dataSource, dfBBOX);
-        }
-        double resXInRequestedCRS = fabs((dfBBOX[2] - dfBBOX[0]) / sourceWidth);
-        double resYInRequestedCRS = fabs((dfBBOX[3] - dfBBOX[1]) / sourceHeight);
+        warper.findExtent(dataSource, dfBBOX);
+        double resXInRequestedCRS = fabs((dfBBOX[2] - dfBBOX[0]) / dataSource->dWidth);
+        double resYInRequestedCRS = fabs((dfBBOX[3] - dfBBOX[1]) / dataSource->dHeight);
         srvParam->dfResX = resXInRequestedCRS;
         srvParam->dfResY = resYInRequestedCRS;
         CDBDebug("(%f, %f) (%d, %d) %f %f %f %f", srvParam->dfResX, srvParam->dfResY, srvParam->geoParams.width, srvParam->geoParams.height, dfBBOX[0], dfBBOX[1], dfBBOX[2], dfBBOX[3]);

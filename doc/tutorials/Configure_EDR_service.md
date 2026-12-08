@@ -482,46 +482,6 @@ A cube of a larger area of such files still reads many chunks for every level. S
 [EnvironmentVariablesAndExitCodes.md](../EnvironmentVariablesAndExitCodes.md): without it a chunk that holds more
 than one level is decompressed again for every level.
 
-## EDR on tiled layers, like satellite imagery
-
-A layer with [TileSettings](../configuration/TileSettings.md) can be an EDR collection like any other layer. This is
-meant for large grids, like the full disk of a geostationary satellite. For the client there is no difference: the
-server reads a few small tiles instead of the whole grid. On a grid of 11136 x 11136 cells (Meteosat Third Generation)
-a cube query of a few hundred cells in x and y takes about 0.2 seconds with tiles, and 3 to 10 seconds without.
-
-```xml
-<Layer type="database">
-  <Group collection="mycollection" />
-  <Name>tcwv</Name>
-  <Variable>tcwv</Variable>
-  <FilePath filter="^S_NWC_WV09_MTI1_GLOBAL-NR.*\.nc$">/data/adaguc-data/NWCSAF/</FilePath>
-  <Dimension name="time" interval="PT10M">time</Dimension>
-  <TileSettings autotile="true" maxtilesinimage="32" />
-</Layer>
-```
-
-Tiles come in levels. Level 1 has the cells of the source grid. Each next level has cells that are twice as large:
-level 2 holds one value for every 2 x 2 source cells, level 3 one for every 4 x 4. That value is the value of one of
-these source cells, not an average.
-
-- **Position queries** read the level 1 tile at the location, so the value is the value of the source cell. A time
-  series reads one tile for each time step. The number of time steps is limited by `maxquerylimit`, as for a layer
-  without tiles.
-- **Cube queries without resolution parameters** read level 1. The grid and the values are the same as for the layer
-  without tiles, both in EPSG:4326 and with `crs=native`.
-- **Cube queries with resolution parameters** read the coarsest level with cells that are not larger than the
-  requested cells. Each value is the value of a source cell inside the requested cell, but not always the cell at its
-  centre. So with `crs=native`, a lower resolution can return the value of a neighbour of every n-th cell.
-- **Trajectory queries** read the source data, not the tiles.
-
-One grid reads at most `maxtilesinimage` tiles for each time step (default 16). When the bbox needs more tiles than
-that, the first coarser level that fits is read instead, so the grid has no holes. Without resolution parameters in
-EPSG:4326 the grid then gets the cell size of that level. With `crs=native` the grid keeps all its positions, and
-neighbouring positions get the same value. Use a smaller bbox, or a higher `maxtilesinimage`, to get the source
-resolution for a larger area. The number of time steps in the query does not change the level.
-
-A bbox outside the data returns a grid without values, as for a layer without tiles.
-
 ## Trajectory queries
 
 Use `/trajectory` on a collection or instance with a 2D WKT `LINESTRING`:

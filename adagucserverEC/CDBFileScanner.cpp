@@ -1080,8 +1080,6 @@ std::vector<std::string> CDBFileScanner::searchFileNames(const char *path, const
 int CDBFileScanner::scanFile(const std::string &fileToScan, CDataSource *dataSource, int scanFlags) {
   std::vector<std::string> fileList = {fileToScan};
   auto dataSourceToScan = *dataSource;
-  // The copy must not free the statistics of the original
-  dataSourceToScan.statistics = nullptr;
   int status = CDBFileScanner::DBLoopFiles(&dataSourceToScan, 0, fileList, scanFlags);
   return status;
 }

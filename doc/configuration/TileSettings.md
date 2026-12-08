@@ -9,7 +9,7 @@ Back to [Configuration](./Configuration.md)
 -   minlevel - starting level, should always be 1, defaults to 1
 -   maxlevel - end level, defaults to 3.
 -   debug="false" - draw information in the GetMap request about what tiles are used. Defaults to false.
--   maxtilesinimage="16" - the largest number of tiles that is read for one image or grid, for each time step. When more tiles are needed for a WCS or EDR cube request, a coarser level is read. Defaults to 16.
+-   maxtilesinimage="16" - defaults to 16.
 -   tilepath="/data/adaguc-autowms/tiles" - Defaults to the same place as the source data.
 -   autotile - Can be either `false`, `true` or `file`. `true` means that new tiles will be made for any type of scan, including full dataset scans. `file` means that tiles will only be made for files scanned specifically. 
 
@@ -18,14 +18,6 @@ By using tiling, big satellite imagery datasets can be tiled on the server to in
 The tiling option can be enabled via the `TileSettings` configuration element. When autotile is enabled, new tiles will be made when spefic files are added with the scan script. If no tiles are made (yet), the server will directly use the non-tiled data.
 
 For the client there is no difference. The server will stitch the tiles together to a single image. The tiles are stored in the netCDF file format with compression enabled. The suffix of the tiles is `<sourcefilename>tile.nc`.
-
-The tiles are used for all requests with a location or a bounding box:
-
--   GetMap and GetFeatureInfo read the level where the number of tiles matches the size of the image.
--   GetPointValue, and so the EDR position query, reads the tile of level 1 at the location. Level 1 has the cells of the source data.
--   WCS GetCoverage, and so the EDR cube query, reads the level that matches the requested resolution. Without `WIDTH` and `HEIGHT` or `RESX` and `RESY` this is level 1. See [EDR on tiled layers](../tutorials/Configure_EDR_service.md#edr-on-tiled-layers-like-satellite-imagery).
-
-Trajectory requests read the source data.
 
 
 *Note*: The tiles are by default put in the same place as the source data. In this case, the filter in the FilePath element needs to be configured in such a way so it includes the tiles. E.g. use  `(\.png|tile\.nc)` in your filter.

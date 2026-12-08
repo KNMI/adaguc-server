@@ -524,8 +524,7 @@ int CRequest::queryDimValuesForDataSource(CDataSource *dataSource, CServerParams
     CDBStore::Store *store = NULL;
 
     bool hasTileSettings = dataSource->cfgLayer->TileSettings.size() > 0;
-    // A trajectory walks over the cells of one grid: it reads the source data, not the tiles.
-    if (!srvParam->geoParams.crs.empty() && hasTileSettings && !srvParam->isTrajectory) {
+    if (!srvParam->geoParams.crs.empty() && hasTileSettings) {
       store = handleTileRequest(dataSource);
       if (store == nullptr || store->records.size() == 0) {
         CDBDebug("Unable to handleTileRequest");
@@ -2186,8 +2185,6 @@ int CRequest::addDataSources(CServerConfig::XMLE_Layer *cfgLayer, int layerIndex
         bool add = true;
 
         CDataSource checkForData = *additionalDataSource;
-        // The copy must not free the statistics of the original
-        checkForData.statistics = nullptr;
 
         try {
           if (setDimValuesForDataSource(&checkForData, srvParam) != 0) {
@@ -2505,11 +2502,6 @@ int CRequest::handleGetCoverageRequest(CDataSource *firstDataSource) {
   std::string options;
   std::string mimeType;
   setDimValuesForDataSource(firstDataSource, srvParam);
-  if (firstDataSource->getNumTimeSteps() == 0) {
-    // Without a file there is nothing to make a coverage from, like for a tiled layer without tiles
-    CDBError("No data found for coverage %s", firstDataSource->layerName.c_str());
-    return 1;
-  }
 
   for (const auto &WCSFormat: srvParam->cfg->WCS[0].WCSFormat) {
     if (srvParam->Format == WCSFormat.attr.name) {

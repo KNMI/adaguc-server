@@ -343,18 +343,6 @@ int updateMetaDataTable(CDataSource *dataSource) {
   metadataLayer->srvParams = dataSource->srvParams;
   metadataLayer->dataSource = dataSource;
   metadataLayer->fileName = dataSource->headerFilename;
-
-  // The metadata describes the grid of the source data. The files of a tiled layer include its tiles, which cover only part of that
-  // grid, and the scanned data source can point at any of them. Read the source file instead: the file of tiling level 0.
-  // It is read with this data source, as for other layers: the tiles are made with its projection afterwards.
-  if (dataSource->cfgLayer->TileSettings.size() > 0) {
-    std::string sourceFileName = CDBFactory::getDBAdapter(dataSource->srvParams->cfg)->getFileOfTilingLevel(dataSource, 0);
-    if (!sourceFileName.empty()) {
-      dataSource->addStep(sourceFileName);
-      metadataLayer->fileName = sourceFileName;
-    }
-  }
-
   int statusA = populateMetadataLayerStruct(metadataLayer, false);
   int statusB = storemetadataLayerIntoMetadataDb(metadataLayer);
   delete metadataLayer;

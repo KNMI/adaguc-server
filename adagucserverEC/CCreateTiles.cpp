@@ -76,18 +76,17 @@ std::vector<DestinationGrids> makeTileSet(CDataSource &dataSource) {
   double cellSizeX = fabs(dataSource.dfCellSizeX);
   double cellSizeY = fabs(dataSource.dfCellSizeY);
   double xminB = std::min(dataSource.dfBBOX[0], dataSource.dfBBOX[2]);
+  double xmaxB = std::max(dataSource.dfBBOX[0], dataSource.dfBBOX[2]);
   double yminB = std::min(dataSource.dfBBOX[1], dataSource.dfBBOX[3]);
+  double ymaxB = std::max(dataSource.dfBBOX[1], dataSource.dfBBOX[3]);
   for (int level = minLevel; level < (maxLevel + 1); level++) {
     int inc = pow(2, level - 1);
     double newSpanX = desiredWidth * cellSizeX * inc;
     double newSpanY = desiredHeight * cellSizeY * inc;
-    // The number of tiles follows from the number of cells: stepping with the span of a tile until the edge of the grid gives, by rounding, a row or column of empty tiles too many.
-    int numTilesX = std::max(1, int(ceil(dataSource.dWidth / double(desiredWidth * inc))));
-    int numTilesY = std::max(1, int(ceil(dataSource.dHeight / double(desiredHeight * inc))));
-    for (int dy = 0; dy < numTilesY; dy++) {
-      for (int dx = 0; dx < numTilesX; dx++) {
-        double x = xminB + dx * newSpanX;
-        double y = yminB + dy * newSpanY;
+    for (double y = yminB; y < ymaxB; y += newSpanY) {
+      for (double x = xminB; x < xmaxB; x += newSpanX) {
+        int dx = round((x - xminB) / newSpanX);
+        int dy = round((y - yminB) / newSpanY);
         destinationGrids.push_back({.level = level, .x = dx, .y = dy, .bbox = {.left = x, .bottom = y, .right = x + newSpanX, .top = y + newSpanY}});
       }
     }
@@ -180,8 +179,6 @@ int CCreateTiles::createTilesForFile(CDataSource *baseDataSource, int, std::stri
   std::string suffix = CT::printf("_tmp%d", getpid());
   for (auto destGrid: tileSet) {
     CDataSource tmpDataSource = *dataSourceToTile;
-    // The copy must not free the statistics of the original
-    tmpDataSource.statistics = nullptr;
     index++;
     std::string destFileName = CT::printf("%s/%s-%.3d_%.3d_%.3dtile.nc", tileBasePath.c_str(), basename.c_str(), destGrid.level, destGrid.y, destGrid.x);
     std::string tmpFile = destFileName;

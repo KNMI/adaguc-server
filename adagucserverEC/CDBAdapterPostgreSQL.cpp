@@ -422,81 +422,6 @@ CDBStore::Store *CDBAdapterPostgreSQL::getFilesForIndices(CDataSource *dataSourc
   return store;
 }
 
-/**
- * The FROM and WHERE part of a query for the files of a datasource: the tables of its dimensions, the tiling level and
- * viewport (queryLevel, queryBBOX and nativeViewPortBBOX) and the requested dimension values.
- */
-static std::string makeFromAndWhereForDimensions(CDataSource *dataSource, const std::map<std::string, DimInfo> &mapping, CPGSQLDB *DB) {
-  // Create a mapping for filtering where key=dimension name, value=requested dimension value(s)
-  std::map<std::string, std::vector<std::string>> requestedDimMap;
-  for (const auto &dim: dataSource->requiredDims) {
-    requestedDimMap[dim.netCDFDimName] = CT::split(dim.value, ",");
-  }
-
-  std::string query;
-  int i = 0;
-  for (const auto &m: mapping) {
-    if (i == 0) {
-      CT::printfconcat(query, " FROM %s t1 ", m.second.tableName.c_str());
-    } else {
-      CT::printfconcat(query, "INNER JOIN %s t%d ON t1.path = t%d.path ", m.second.tableName.c_str(), i + 1, i + 1);
-    }
-    i++;
-  }
-
-  // Filter on tiling bounding box (or not)
-  query += "WHERE ";
-  if (dataSource->queryBBOX) {
-
-    // Specific tile level
-    if (dataSource->queryLevel != -1) {
-      CT::printfconcat(query, "t1.adaguctilinglevel = %d and ", dataSource->queryLevel);
-    }
-
-    double xminB = std::min(dataSource->nativeViewPortBBOX.right, dataSource->nativeViewPortBBOX.left);
-    double xmaxB = std::max(dataSource->nativeViewPortBBOX.right, dataSource->nativeViewPortBBOX.left);
-    double yminB = std::min(dataSource->nativeViewPortBBOX.top, dataSource->nativeViewPortBBOX.bottom);
-    double ymaxB = std::max(dataSource->nativeViewPortBBOX.top, dataSource->nativeViewPortBBOX.bottom);
-    // With %.15g also small coordinates keep their precision, like the radians of a geostationary projection.
-    CT::printfconcat(query, " not (t1.minx > %.15g or t1.maxx < %.15g or t1.miny > %.15g or t1.maxy < %.15g)", xmaxB, xminB, ymaxB, yminB);
-  } else {
-    // All results
-    if (dataSource->queryLevel == -1) {
-      query += "TRUE ";
-    } else {
-      CT::printfconcat(query, "t1.adaguctilinglevel = %d ", dataSource->queryLevel);
-    }
-  }
-
-  // Filter on the requested dimensions
-  for (const auto &m: mapping) {
-    const char *dimName = m.first.c_str();
-    std::string whereStatement;
-    std::vector<std::string> requestedDimVals = requestedDimMap[m.first];
-
-    for (const auto &requestedDimVal: requestedDimVals) {
-      if (requestedDimVal == "*") continue;
-
-      if (whereStatement.length() > 0) {
-        whereStatement += " OR ";
-      }
-
-      std::vector<std::string> dimVals = CT::split(requestedDimVal, "/");
-      // dimVals come from the client-supplied dimension value in the query string: escape before use in SQL.
-      if (dimVals.size() == 1) {
-        CT::printfconcat(whereStatement, "%s = '%s'", dimName, DB->escapeString(dimVals[0]).c_str());
-      } else {
-        // Find value within range of dimVals[0] and dimVals[1] using between statement.
-        CT::printfconcat(whereStatement, "%s BETWEEN '%s' AND '%s' ", dimName, DB->escapeString(dimVals[0]).c_str(), DB->escapeString(dimVals[1]).c_str());
-      }
-    }
-    if (!whereStatement.empty()) {
-      CT::printfconcat(query, "AND (%s) ", whereStatement.c_str());
-    }
-  }
-  return query;
-}
-
 CDBStore::Store *CDBAdapterPostgreSQL::getFilesAndIndicesForDimensions(CDataSource *dataSource, int limit, bool raiseExceptionWhenOverLimit) {
   /*
   Build query to find combination of file paths and dimensions, by filtering on requested dimensions. Query has following form:
@@ -534,6 +459,12 @@ CDBStore::Store *CDBAdapterPostgreSQL::getFilesAndIndicesForDimensions(CDataSour
     }
   }
 
+  // Create a mapping for filtering where key=dimension name, value=requested dimension value(s)
+  std::map<std::string, std::vector<std::string>> requestedDimMap;
+  for (const auto &dim: dataSource->requiredDims) {
+    requestedDimMap[dim.netCDFDimName] = CT::split(dim.value, ",");
+  }
+
   std::string query = CT::printf("SELECT DISTINCT t1.path");
   for (const auto &dim: dims) {
     CT::printfconcat(query, ", %s, dim%s", dim.c_str(), dim.c_str());
@@ -541,8 +472,65 @@ CDBStore::Store *CDBAdapterPostgreSQL::getFilesAndIndicesForDimensions(CDataSour
 
   CT::printfconcat(query, ",t1.adaguctilinglevel");
 
-  query += makeFromAndWhereForDimensions(dataSource, mapping, DB);
+  int i = 0;
+  for (const auto &m: mapping) {
+    if (i == 0) {
+      CT::printfconcat(query, " FROM %s t1 ", m.second.tableName.c_str());
+    } else {
+      CT::printfconcat(query, "INNER JOIN %s t%d ON t1.path = t%d.path ", m.second.tableName.c_str(), i + 1, i + 1);
+    }
+    i++;
+  }
 
+  // Filter on tiling bounding box (or not)
+  query += "WHERE ";
+  if (dataSource->queryBBOX) {
+
+    // Specific tile level
+    if (dataSource->queryLevel != -1) {
+      CT::printfconcat(query, "t1.adaguctilinglevel = %d and ", dataSource->queryLevel);
+    }
+
+    double xminB = std::min(dataSource->nativeViewPortBBOX.right, dataSource->nativeViewPortBBOX.left);
+    double xmaxB = std::max(dataSource->nativeViewPortBBOX.right, dataSource->nativeViewPortBBOX.left);
+    double yminB = std::min(dataSource->nativeViewPortBBOX.top, dataSource->nativeViewPortBBOX.bottom);
+    double ymaxB = std::max(dataSource->nativeViewPortBBOX.top, dataSource->nativeViewPortBBOX.bottom);
+    CT::printfconcat(query, " not (minx > %f or maxx < %f or miny > %f or maxy < %f)", xmaxB, xminB, ymaxB, yminB);
+  } else {
+    // All results
+    if (dataSource->queryLevel == -1) {
+      query += "TRUE ";
+    } else {
+      CT::printfconcat(query, "t1.adaguctilinglevel = %d ", dataSource->queryLevel);
+    }
+  }
+
+  // Filter on the requested dimensions
+  for (const auto &m: mapping) {
+    const char *dimName = m.first.c_str();
+    std::string whereStatement;
+    std::vector<std::string> requestedDimVals = requestedDimMap[m.first];
+
+    for (const auto &requestedDimVal: requestedDimVals) {
+      if (requestedDimVal == "*") continue;
+
+      if (whereStatement.length() > 0) {
+        whereStatement += " OR ";
+      }
+
+      std::vector<std::string> dimVals = CT::split(requestedDimVal, "/");
+      // dimVals come from the client-supplied dimension value in the query string: escape before use in SQL.
+      if (dimVals.size() == 1) {
+        CT::printfconcat(whereStatement, "%s = '%s'", dimName, DB->escapeString(dimVals[0]).c_str());
+      } else {
+        // Find value within range of dimVals[0] and dimVals[1] using between statement.
+        CT::printfconcat(whereStatement, "%s BETWEEN '%s' AND '%s' ", dimName, DB->escapeString(dimVals[0]).c_str(), DB->escapeString(dimVals[1]).c_str());
+      }
+    }
+    if (!whereStatement.empty()) {
+      CT::printfconcat(query, "AND (%s) ", whereStatement.c_str());
+    }
+  }
   // Order and limit query
   CT::printfconcat(query, "ORDER BY %s", dataSource->requiredDims[0].netCDFDimName.c_str());
   for (size_t i = 1; i < dataSource->requiredDims.size(); i++) {
@@ -577,73 +565,6 @@ CDBStore::Store *CDBAdapterPostgreSQL::getFilesAndIndicesForDimensions(CDataSour
 
   StopWatch_Measure("<CDBAdapterPostgreSQL::getFilesAndIndicesForDimensions");
   return store;
-}
-
-std::map<int, int> CDBAdapterPostgreSQL::getNumberOfTilesPerTilingLevel(CDataSource *dataSource) {
-  /*
-  Counts the tiles in the viewport per tiling level. A tile is counted once, also when it is there for many dimension values,
-  like for many time steps: tiles of the same level and extent are the same tile. Query has following form:
-
-    SELECT level, count(*) FROM (
-      SELECT DISTINCT t1.adaguctilinglevel AS level, t1.minx, t1.miny, t1.maxx, t1.maxy FROM <table> t1
-      INNER JOIN <table for dimension n> tn ON t1.path = tn.path ...
-      WHERE <adaguc tiling query> AND <dimension 1 filter> ...
-    ) tiles GROUP BY level ORDER BY level
-  */
-  std::map<int, int> numberOfTilesPerLevel;
-  CPGSQLDB *DB = getDataBaseConnection();
-  if (DB == NULL || dataSource->requiredDims.size() == 0) {
-    return numberOfTilesPerLevel;
-  }
-
-  std::vector<std::string> dims;
-  dims.reserve(dataSource->requiredDims.size());
-  for (const auto &dim: dataSource->requiredDims) {
-    dims.push_back(CT::toLowerCase(dim.netCDFDimName));
-  }
-  std::map<std::string, DimInfo> mapping = getTableNamesForPathFilterAndDimensions(dataSource->cfgLayer->FilePath[0].elementValue, dataSource->cfgLayer->FilePath[0].attr.filter, dims, dataSource);
-
-  std::string query = "SELECT level, count(*) FROM (SELECT DISTINCT t1.adaguctilinglevel AS level, t1.minx, t1.miny, t1.maxx, t1.maxy";
-  query += makeFromAndWhereForDimensions(dataSource, mapping, DB);
-  query += ") tiles GROUP BY level ORDER BY level";
-
-  CDBStore::Store *store = NULL;
-  try {
-    store = DB->queryToStore(query.c_str(), true);
-  } catch (int e) {
-    if ((checkDataRestriction() & SHOW_QUERYINFO) == false) query = ("hidden");
-    CDBDebug("Query failed with code %d (%s)", e, query.c_str());
-    return numberOfTilesPerLevel;
-  }
-  if (store == NULL) {
-    return numberOfTilesPerLevel;
-  }
-  for (const auto &record: store->records) {
-    numberOfTilesPerLevel[std::stoi(record.get(0))] = std::stoi(record.get(1));
-  }
-  delete store;
-  return numberOfTilesPerLevel;
-}
-
-std::string CDBAdapterPostgreSQL::getFileOfTilingLevel(CDataSource *dataSource, int level) {
-  CPGSQLDB *DB = getDataBaseConnection();
-  if (DB == NULL || dataSource->cfgLayer->Dimension.size() == 0) {
-    return "";
-  }
-  std::string tableName;
-  try {
-    tableName = getTableNameForPathFilterAndDimension(dataSource);
-  } catch (int e) {
-    return "";
-  }
-  std::string query = CT::printf("select path from %s where adaguctilinglevel = %d order by path desc limit 1", tableName.c_str(), level);
-  CDBStore::Store *store = DB->queryToStore(query.c_str());
-  if (store == NULL) {
-    return "";
-  }
-  std::string path = store->records.size() > 0 ? store->records[0].get(0) : "";
-  delete store;
-  return path;
 }
 
 int CDBAdapterPostgreSQL::autoUpdateAndScanDimensionTables(CDataSource *dataSource) {

@@ -1,10 +1,9 @@
 **Version X.Y.Z**
 
-- Release 10.3.0 is about EDR: cube queries with a chosen resolution on the native grid, faster and smaller cube responses, corrected CoverageJSON, EDR on tiled layers like satellite imagery, and a server that keeps answering while a large response is compressed. To come to this release:
+- Release 10.3.0 is about EDR: cube queries with a chosen resolution on the native grid, faster and smaller cube responses, corrected CoverageJSON, and a server that keeps answering while a large response is compressed. To come to this release:
   - [ ] [#887](https://github.com/KNMI/adaguc-server/pull/887) Brotli compression no longer holds up other requests and the fork server health check.
   - [ ] [#868](https://github.com/KNMI/adaguc-server/pull/868) EDR cube: `resolution-x`/`resolution-y` on the native grid, HTTP 400 for an invalid query parameter.
   - [ ] `edr-cube-followup`, on top of #868, no pull request yet: CoverageJSON fixes, `application/vnd.cov+json`, faster cube queries that read only the part of the grid they need, `ADAGUC_EDR_CUBE_MAX_CELLS` and `ADAGUC_CHUNK_CACHE_MB`.
-  - [ ] `edr-tiled-satellite-imagery`, on top of #868, no pull request yet: EDR on layers with `TileSettings`.
   - [ ] Set the version to 10.3.0 in `adagucserverEC/Definitions.h` and the `Dockerfile`, and the version and date above.
 - Fixed a large EDR cube holding up other requests: CoverageJSON conversion runs in separate processes (`ADAGUC_EDR_CONVERSION_PROCESSES`, default 2), Brotli compression on a thread.
 - Fixed the CoverageJSON of EDR cube queries. See [Configure_EDR_service.md](doc/tutorials/Configure_EDR_service.md#coveragejson-of-cube-queries).
@@ -24,14 +23,6 @@
 - Faster WCS GetCoverage as NetCDF, and so EDR cube, for a part of the grid over many levels or time steps: the part is found once for each file, not for every level, and the projection of a file is worked out once. One parameter of that sounding takes 0.25 s instead of 0.34 s.
 - Faster WCS GetCoverage as NetCDF, and so EDR cube, for a part of the grid of a NetCDF file: only that part of the file is read, instead of the whole grid for every time step and level. A cube of one cell with 90 levels, a sounding, takes 0.08 s instead of 17 s. See [Configure_EDR_service.md](doc/tutorials/Configure_EDR_service.md#soundings-position-or-cube) for position or cube queries for soundings.
 - Smaller EDR cube responses: values are written with the digits the data has (`3.8`, not `3.8000000000000003`); 64 bit values are rounded to 12 significant digits.
-- EDR on layers with `TileSettings`, like tiled satellite imagery, see [EDR on tiled layers](doc/tutorials/Configure_EDR_service.md#edr-on-tiled-layers-like-satellite-imagery):
-  - Fixed EDR position queries and GetPointValue: they read the tile at x=0, y=0 of the projection instead of the tile at the location, and returned no value.
-  - Fixed time series on a tiled layer (EDR position, GetPointValue and GetFeatureInfo over several time steps): they were cut off after `maxtilesinimage` time steps.
-  - Fixed EDR cube queries and WCS GetCoverage over several time steps: the tiling level, and so the resolution of the data, depended on the number of time steps. With many time steps or a large bbox a part of the grid had no values. The level now follows from the requested resolution, and a coarser level is read when more than `maxtilesinimage` tiles are needed.
-  - EDR cube queries and WCS GetCoverage without a resolution return the same grid as the layer without tiles. The resolution was that of the first tile that was read.
-  - Fixed a crash of EDR cube queries and WCS GetCoverage for a bbox outside the tiles: they return a grid without values.
-- Fixed a crash when creating tiles for a layer with a style that takes its minimum and maximum from the data, like `<Styles>auto</Styles>`.
-- Tile creation no longer makes a row or column of empty tiles next to the grid, which happened for some grid sizes by rounding.
 - EDR cube accepts `resolution-x`/`resolution-y` (number of positions); with `crs=native` they give every n-th native cell. `resolution_x`/`resolution_y` now also work with `crs=native`. See [Configure_EDR_service.md](doc/tutorials/Configure_EDR_service.md).
 - Documented the grid of EDR cube queries, with figures and an example on a real grid: the default EPSG:4326 grid, `crs=native`, how `resolution-x`/`resolution-y` and `resolution_x`/`resolution_y` set which native cells are returned, and the differences from OGC API EDR 1.2. See [Configure_EDR_service.md](doc/tutorials/Configure_EDR_service.md#resolution-of-cube-queries).
 - New tests for the examples of that documentation, through EDR, on a grid in which every cell holds its own cell number (`test_ogc_api_edr_cube_resolution.py`).
