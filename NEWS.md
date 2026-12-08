@@ -1,10 +1,9 @@
 **Version X.Y.Z**
 
-- Release 10.3.0 is about EDR: cube queries with a chosen resolution on the native grid, faster and smaller cube responses, corrected CoverageJSON, and a server that keeps answering while a large response is compressed. To come to this release:
+- This work is about EDR: cube queries with a chosen resolution on the native grid, faster and smaller cube responses, corrected CoverageJSON, and a server that keeps answering while a large response is compressed. To come to this release:
   - [ ] [#887](https://github.com/KNMI/adaguc-server/pull/887) Brotli compression no longer holds up other requests and the fork server health check.
   - [ ] [#868](https://github.com/KNMI/adaguc-server/pull/868) EDR cube: `resolution-x`/`resolution-y` on the native grid, HTTP 400 for an invalid query parameter.
   - [ ] `edr-cube-followup`, on top of #868, no pull request yet: CoverageJSON fixes, `application/vnd.cov+json`, faster cube queries that read only the part of the grid they need, `ADAGUC_EDR_CUBE_MAX_CELLS` and `ADAGUC_CHUNK_CACHE_MB`.
-  - [ ] Set the version to 10.3.0 in `adagucserverEC/Definitions.h` and the `Dockerfile`, and the version and date above.
 - Fixed a large EDR cube holding up other requests: CoverageJSON conversion runs in separate processes (`ADAGUC_EDR_CONVERSION_PROCESSES`, default 2), Brotli compression on a thread.
 - Fixed the CoverageJSON of EDR cube queries. See [Configure_EDR_service.md](doc/tutorials/Configure_EDR_service.md#coveragejson-of-cube-queries).
   - The unit of a parameter was always `unknown`; it is now the unit of the returned values.
