@@ -1,5 +1,9 @@
 **Version X.Y.Z**
 
+**Version 10.2.0 - 2026-12-07**
+
+- KNMI HDF5 lightning (LGT) files are read as point data, with one point per lightning event (cloud to ground or cloud to cloud) and one layer per discharge variable, like `discharge1.event_type` and `discharge1.current`. The grids in these files (discharges per km²) are read by a layer with `<DataReader mode="grid">HDF5</DataReader>`. Autowms (`source=`) lists both. See [DataReader](/doc/configuration/DataReader.md) for how discharges become events, and the example dataset [LGT_NL25_LAM_05M](/data/config/datasets/LGT_NL25_LAM_05M.xml).
+- Fixed the HDF5 reader for datasets with one or more than two dimensions (it read past the end of an array or read wrong values) and for variables that are not stored as float: as point data these were not drawn and gave `nodata` in GetFeatureInfo.
 - Fixed requests without reprojection for fewer pixels than the data has cells (WCS, EDR cube with `crs=native`, zoomed out WMS): every pixel gets the source cell at its centre.
 - Fixed WCS GetCoverage as NetCDF (and the EDR cube) with several time steps and levels: values could be at the wrong time and level, depending on the order of the dimensions in the file.
 - Fixed WCS GetCoverage (and the EDR cube) for a bbox beyond 180 degrees east or west, or beyond the edge of the world in Mercator: that part had no values.
