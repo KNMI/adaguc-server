@@ -27,6 +27,8 @@
 #define CCDFHDF5IO_H
 
 #include <cstdio>
+#include <map>
+#include <memory>
 #include <vector>
 #include <hdf5.h>
 #include "CDebugger.h"
@@ -57,11 +59,19 @@ private:
   bool b_EnableKNMIHDF5toCFConversion;
   bool b_EnableODIMHDF5toCFConversion;
   bool b_KNMIHDF5UseEndTime;
+  bool b_KNMIHDF5LightningGrid = false;
 
 public:
   class CustomForecastReader : public CDF::Variable::CustomReader {
   public:
     ~CustomForecastReader() {}
+    int readData(CDF::Variable *thisVar, size_t *start, size_t *count, ptrdiff_t *stride);
+  };
+
+  // Serves the lightning events computed from the discharges of a KNMI LGT file from memory, one list of values per variable
+  class LGTEventReader : public CDF::Variable::CustomReader {
+  public:
+    std::map<const CDF::Variable *, std::vector<double>> values;
     int readData(CDF::Variable *thisVar, size_t *start, size_t *count, ptrdiff_t *stride);
   };
 
@@ -78,11 +88,19 @@ public:
 
   void enableKNMIHDF5UseEndTime();
 
+  // Reads the image grids of KNMI HDF5 lightning (LGT) files instead of the lightning events
+  void enableKNMIHDF5LightningGrid();
+
   int convertNWCSAFtoCF();
 
   int convertLSASAFtoCF();
 
   int convertKNMIHDF5toCF();
+
+  int convertKNMIHDF5LGTToCF(const std::string &isoTime);
+
+  int convertKNMIHDF5LGTDischargesToEvents(const std::string &groupPrefix, bool hasDischarges, CDF::Variable *latVar, CDF::Variable *lonVar,
+                                            const std::vector<CDF::Variable *> &dischargeVariables, CDF::Variable *numberOfDischargesVar);
 
   int convertODIMHDF5toCF();
 
@@ -96,6 +114,8 @@ public:
 
 private:
   CustomForecastReader *forecastReader;
+  // Not freed in close(): the event variables keep using it when the file is closed and opened again
+  std::unique_ptr<LGTEventReader> lgtEventReader;
 
   static CDF::Variable *getWhatVar(CDFObject *cdfObject, size_t datasetCounter, int dataCounter);
   static CDF::Attribute *getNestedAttribute(CDFObject *cdfObject, size_t datasetCounter, int dataCounter, const char *varName, const char *attrName);

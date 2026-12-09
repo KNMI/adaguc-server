@@ -11,11 +11,25 @@ from fastapi import BackgroundTasks, logger
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
-from .is_br_encoding_needed import requires_encoding
+from .ContentTypeBasedBrotli import DO_NOT_COMPRESS_CONTENT_TYPES, brotli_compress, brotli_decompress
 
 ADAGUC_REDIS = os.environ.get("ADAGUC_REDIS")
 
 MAX_SIZE_FOR_CACHING = 10_000_000
+
+
+def requires_encoding(headers, exclude_content_types=DO_NOT_COMPRESS_CONTENT_TYPES) -> bool:
+    """
+    Whether a response with these headers is brotli compressed in the cache: unless its content type is in exclude_content_types,
+    matched like Starlette's IdentityResponder does. "type/*" in exclude_content_types is any subtype of type.
+    """
+    for key, value in headers.items():
+        if key.lower() == "content-type":
+            # Ignore parameters like charset and compare case insensitive
+            media_type = value.split(";")[0].strip().lower()
+            main_type = media_type.partition("/")[0]
+            return media_type not in exclude_content_types and f"{main_type}/*" not in exclude_content_types
+    return False
 
 
 async def get_cached_response(redis_pool, request):
@@ -33,8 +47,9 @@ async def get_cached_response(redis_pool, request):
     headers_len = int(cached[10:16].decode("utf-8"))
     headers = json.loads(cached[16 : 16 + headers_len].decode("utf-8"))
     is_compression_needed = requires_encoding(headers)
+    body = cached[16 + headers_len :]
     try:
-        data = brotli.decompress(cached[16 + headers_len :]) if is_compression_needed else cached[16 + headers_len :]
+        data = await brotli_decompress(body) if is_compression_needed else body
     except brotli.error:
         # Cached before its content type was compressed, handle as not cached
         return None, None, None
@@ -55,7 +70,7 @@ async def response_to_cache(redis_pool, request, headers, data, ex: int):
 
     entrytime = f"{calendar.timegm(datetime.now(timezone.utc).utctimetuple()):10d}".encode("utf-8")
     is_compression_needed = requires_encoding(headers)
-    compressed_data = brotli.compress(data, quality=4) if is_compression_needed else data
+    compressed_data = await brotli_compress(data) if is_compression_needed else data
     if len(compressed_data) < MAX_SIZE_FOR_CACHING:
         redis_client = redis.Redis(connection_pool=redis_pool)
         await redis_client.set(
