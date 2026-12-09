@@ -1,7 +1,7 @@
 """
 Tests that the caching middleware only caches GET requests: the cache key is the url, a POST has parameters in the body.
 Requests with a STYLESHEET are not cached.
-Also tests that cached responses are stored brotli compressed for content types which need compression.
+Also tests that cached responses are stored brotli compressed for content types which need compression, see requires_encoding.
 """
 
 import asyncio
@@ -151,7 +151,8 @@ def test_large_responses_are_compressed_off_the_event_loop(fake_redis):
 
         return call
 
-    big_covjson = json.dumps({"type": "Coverage", "ranges": {"ta": {"values": [(i * 7919) % 100003 for i in range(300_000)]}}}).encode("utf-8")
+    values = [(i * 7919) % 100003 for i in range(300_000)]
+    big_covjson = json.dumps({"type": "Coverage", "ranges": {"ta": {"values": values}}}).encode("utf-8")
     request = make_request("/edr/collections/test/cube")
 
     async def store_and_read():
@@ -191,3 +192,44 @@ def test_small_responses_are_compressed_on_the_event_loop(fake_redis):  # pylint
         event_loop_thread = asyncio.run(store_and_read())
 
     assert threads == [event_loop_thread, event_loop_thread]
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "application/json",
+        "application/json; charset=utf-8",
+        "Application/JSON",
+        "application/prs.coverage+json",
+        "application/geo+json",
+        "application/vnd.ogc.wms_xml+xml",
+        "text/xml",
+        "text/html; charset=utf-8",
+        "text/plain",
+        "application/javascript",
+        "application/vnd.oai.openapi;version=3.0",
+        "application/vnd.ogc.gml",
+    ],
+)
+def test_requires_encoding(content_type):
+    assert caching_middleware.requires_encoding({"Content-Type": content_type})
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "image/png",
+        "Image/PNG",
+        "image/webp",
+        "image/tiff",
+        "application/netcdf",
+        "application/octet-stream",
+        "",
+    ],
+)
+def test_requires_no_encoding(content_type):
+    assert not caching_middleware.requires_encoding({"Content-Type": content_type})
+
+
+def test_requires_no_encoding_without_content_type():
+    assert not caching_middleware.requires_encoding({"Content-Length": "100"})

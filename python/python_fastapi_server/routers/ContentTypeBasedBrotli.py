@@ -8,7 +8,6 @@ from adaguc.CGIRunner import MAX_PARALLEL_PROCESSES
 from starlette.datastructures import Headers
 from starlette.middleware.gzip import GZipResponder, IdentityResponder
 from starlette.types import ASGIApp, Receive, Scope, Send
-from .is_br_encoding_needed import DO_NOT_COMPRESS_CONTENT_TYPES
 
 # The default level 9 is about ten times slower than 6 for a few percent smaller responses, e.g. 2.6s instead of 0.23s for 13MB of CoverageJSON
 GZIP_COMPRESSLEVEL = 6
@@ -18,6 +17,23 @@ BROTLI_QUALITY = 4
 
 # Responses smaller than this number of bytes are not compressed
 MINIMUM_SIZE = 400
+
+# Binary response content types, mostly set by the adaguc-server executable, that are not compressed: it hardly makes them smaller.
+DO_NOT_COMPRESS_CONTENT_TYPES = (
+    "application/netcdf",
+    "application/octet-stream",
+    "image/*",
+    "",  # No content type
+    # Not sent by adaguc-server, but a WCSFormat mimetype can be anything
+    "application/x-netcdf",
+    "application/zip",
+    "application/gzip",
+    "application/x-gzip",
+    "application/pdf",
+    "video/*",
+    "audio/*",
+    "font/*",
+)
 
 # Bodies and body chunks from this size on are compressed in a worker thread, like Starlette does for gzip. Compressing them on the
 # event loop stalls every other request and the fork server health check, which then restarts a healthy fork server.

@@ -111,7 +111,8 @@ def test_exclude_list_matches_requires_encoding(content_type: str):
     """The brotli middleware uses DO_NOT_COMPRESS_CONTENT_TYPES, the redis cache uses requires_encoding: both must agree"""
     import asyncio
     from starlette.middleware.gzip import IdentityResponder
-    from routers.is_br_encoding_needed import DO_NOT_COMPRESS_CONTENT_TYPES, requires_encoding
+    from routers.caching_middleware import requires_encoding
+    from routers.ContentTypeBasedBrotli import DO_NOT_COMPRESS_CONTENT_TYPES
 
     async def send(message):  # pylint: disable=unused-argument
         pass
