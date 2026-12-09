@@ -1,19 +1,23 @@
 """
 Tests that the caching middleware only caches GET requests: the cache key is the url, a POST has parameters in the body.
 Requests with a STYLESHEET are not cached.
-Also tests that cached responses are stored brotli compressed for content types which need compression.
+Also tests that cached responses are stored brotli compressed for content types which need compression, see requires_encoding.
 """
 
 import asyncio
 import json
 import os
+import threading
 from unittest.mock import patch
 from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
 from starlette.requests import Request as StarletteRequest
+import brotli
 import pytest
+from starlette.middleware.gzip import IdentityResponder
 from routers import caching_middleware
+from routers.ContentTypeBasedBrotli import BROTLI_THREAD_MINIMUM_SIZE, DO_NOT_COMPRESS_CONTENT_TYPES
 
 
 @pytest.fixture(name="cache")
@@ -135,3 +139,81 @@ def test_uncompressed_covjson_in_cache_is_a_miss(fake_redis):
     fake_redis[caching_middleware.generate_key(request)] = f"{0:10d}{len(headers_json):06d}".encode("utf-8") + headers_json + COVJSON
 
     assert asyncio.run(caching_middleware.get_cached_response(None, request)) == (None, None, None)
+
+
+@pytest.mark.parametrize("large", [False, True])
+def test_large_responses_are_compressed_off_the_event_loop(fake_redis, large: bool):
+    """Compressing or decompressing a large response on the event loop blocks all other requests and the fork server health check.
+    For a small response a worker thread costs more than it saves."""
+    threads = {}
+
+    def spy(function):
+        def call(data, **kwargs):
+            threads[function.__name__] = threading.current_thread()
+            return function(data, **kwargs)
+
+        return call
+
+    body = COVJSON
+    if large:
+        values = [(i * 7919) % 100003 for i in range(300_000)]
+        body = json.dumps({"type": "Coverage", "ranges": {"ta": {"values": values}}}).encode("utf-8")
+    request = make_request("/edr/collections/test/cube")
+
+    async def store_and_read():
+        await caching_middleware.response_to_cache(None, request, COVJSON_HEADERS, body, ex=60)
+        await caching_middleware.get_cached_response(None, request)
+        return threading.current_thread()
+
+    with patch.object(brotli, "compress", spy(brotli.compress)), patch.object(brotli, "decompress", spy(brotli.decompress)):
+        event_loop_thread = asyncio.run(store_and_read())
+
+    if large:
+        # Still large once compressed, so it is also decompressed in a worker thread
+        (cached,) = fake_redis.values()
+        assert len(cached) >= BROTLI_THREAD_MINIMUM_SIZE
+    assert (threads["compress"] is event_loop_thread) == (not large)
+    assert (threads["decompress"] is event_loop_thread) == (not large)
+
+
+@pytest.mark.parametrize(
+    "content_type, compressed",
+    [
+        ("application/json", True),
+        ("application/json; charset=utf-8", True),
+        ("Application/JSON", True),
+        ("application/prs.coverage+json", True),
+        ("application/geo+json", True),
+        ("application/vnd.ogc.wms_xml+xml", True),
+        ("application/javascript", True),
+        ("application/vnd.oai.openapi;version=3.0", True),
+        ("application/vnd.ogc.gml", True),
+        ("text/xml", True),
+        ("text/html; charset=utf-8", True),
+        ("text/plain", True),
+        ("text/css", True),
+        ("image/png", False),
+        ("Image/PNG", False),
+        ("image/webp", False),
+        ("image/tiff", False),
+        ("application/netcdf", False),
+        ("application/octet-stream", False),
+        ("", False),
+    ],
+)
+def test_requires_encoding(content_type: str, compressed: bool):
+    """The redis cache uses requires_encoding, the brotli middleware gives DO_NOT_COMPRESS_CONTENT_TYPES to Starlette: both must agree"""
+    assert caching_middleware.requires_encoding({"Content-Type": content_type}) == compressed
+
+    async def send(message):  # pylint: disable=unused-argument
+        pass
+
+    responder = IdentityResponder(None, 0, exclude_content_types=DO_NOT_COMPRESS_CONTENT_TYPES)
+    responder.send = send
+    start = {"type": "http.response.start", "status": 200, "headers": [(b"content-type", content_type.encode())]}
+    asyncio.run(responder.send_with_compression(start))
+    assert responder.content_type_is_excluded == (not compressed)
+
+
+def test_requires_no_encoding_without_content_type():
+    assert not caching_middleware.requires_encoding({"Content-Length": "100"})

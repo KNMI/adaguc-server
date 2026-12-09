@@ -83,6 +83,8 @@ add_library(
     utils/LayerMetadataStore.cpp
     utils/StyleSheetValidation.h
     utils/StyleSheetValidation.cpp
+    utils/DimensionKind.h
+    utils/DimensionKind.cpp
     utils/StyleSheetHandler.h
     utils/StyleSheetHandler.cpp
     utils/XMLGenUtils.h

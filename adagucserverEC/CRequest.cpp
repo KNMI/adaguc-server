@@ -62,6 +62,7 @@ static const bool CREQUEST_DEBUG = false;
 #include "CStopWatch.h"
 #include "CTime.h"
 #include "CCDFStore.h"
+#include "utils/DimensionKind.h"
 #include "CGridFileDataWriter.h"
 
 int CRequest::CGI = 0;
@@ -437,7 +438,7 @@ static void normalizeAndValidateTimeDims(CDataSource *dataSource) {
   }
 
   for (auto &dim: dataSource->requiredDims) {
-    if (dim.name == "time" || dim.name.ends_with("reference_time")) {
+    if (getDimKindForServiceName(dim.name) != DimKind::Normal) {
       dim.isATimeDimension = true;
       // Database timestamps may use a space and omit the trailing Z.
       if (dim.value.length() > 12) {

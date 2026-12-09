@@ -524,6 +524,39 @@ class TestWCS:
         assert b"<formats>geotiffwithoptions</formats>" in data
         assert b"<formats>png</formats>" not in data
 
+    def test_WCSDescribeCoverage_time_without_iso8601(self):
+        """
+        The temporal domain of a coverage only uses dimensions with ISO8601 units: a time dimension configured with
+        other units is left out of the temporalDomain and the lonLatEnvelope, but is still an axis in the RangeSet.
+        """
+        env = make_adaguc_env("adaguc.tests.wcs_time_without_iso8601")
+        update_db(env)
+
+        def describe_coverage(coverage):
+            query = f"dataset=adaguc.tests.wcs_time_without_iso8601&SERVICE=WCS&REQUEST=DescribeCoverage&COVERAGE={coverage}"
+            status, data, _ = AdagucTestTools().runADAGUCServer(query, env=env)
+            assert status == 0
+            return data.decode()
+
+        time_axis = re.compile(
+            r"<AxisDescription>\s*<name>time</name>.*?<min>2017-01-01T00:15:00Z</min>\s*<max>2017-01-01T00:25:00Z</max>", re.DOTALL
+        )
+
+        # The same data with ISO8601 units for time does have a temporal domain
+        with_iso8601 = describe_coverage("time_iso8601")
+        print("with: %s", with_iso8601)
+        assert "<temporalDomain>" in with_iso8601
+        assert "<gml:timePosition>2017-01-01T00:15:00Z</gml:timePosition>" in with_iso8601
+        assert time_axis.search(with_iso8601)
+
+        without_iso8601 = describe_coverage("time_without_iso8601")
+        print("without: %s", without_iso8601)
+        assert "<CoverageOffering>" in without_iso8601
+        assert "<temporalDomain>" not in without_iso8601
+        assert "<gml:timePosition>" not in without_iso8601
+        assert "<gml:TimePeriod>" not in without_iso8601
+        assert time_axis.search(without_iso8601)
+
     def test_WCSGetCoverage_unsupported_driver(self):
         """
         Check that a WCSFormat with a driver other than ADAGUCNetCDF, GTiff or AAIGrid gives a clear error,

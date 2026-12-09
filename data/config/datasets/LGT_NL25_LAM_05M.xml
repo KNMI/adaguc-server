@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Configuration>
+  <!-- KNMI HDF5 lightning files (LGT_NL25_LAM_05M_YYYYMMDDHHMM.h5): every lightning event in the five minute interval is
+       drawn as a lightning bolt. The HDF5 reader converts the discharges of the discharge1 group to events like KNMI's
+       sesarpcp_lgt.py: every ground stroke (4) or return stroke (5) is a cloud to ground event, every cloud to cloud
+       discharge (13) a cloud to cloud event. An old format cloud to cloud discharge, a start (1), continuations (2) and an
+       end (3), is one cloud to cloud event at the middle of its start and end, an end without a start a cloud to cloud event at
+       that discharge. Isolated events (0) are skipped.
+
+       discharge1.event_type of an event is 1 (cloud to cloud) or 2 (cloud to ground).
+       discharge1.number_of_discharges is the number of discharges in the event.
+
+       The files also have grids with the number of discharges per 1x1 km pixel in the five minutes: image1 all discharges,
+       image2 only ground and return strokes (cloud to ground). A layer reads these with <DataReader mode="grid">HDF5</DataReader>. -->
+
+  <WMS>
+    <Title>LGT_NL25_LAM_05M</Title>
+    <Abstract>Lightning events, five minute intervals, from KNMI LGT_NL25_LAM_05M HDF5 files.</Abstract>
+    <RootLayer>
+      <Title>LGT_NL25_LAM_05M</Title>
+      <Abstract></Abstract>
+    </RootLayer>
+  </WMS>
+
+  <Style name="lightning_event_type" title="Lightning events" abstract="Events drawn as bolts: cloud to ground yellow, cloud to cloud blue">
+    <Legend fixed="true">bluewhitered</Legend>
+    <RenderMethod>point</RenderMethod>
+    <Point pointstyle="symbol" dot="false" textformat=" "/>
+    <SymbolInterval min="1" max="2" file="{ADAGUC_DATASET_DIR}/resources/symbols/lightning/cloud.png"/>
+    <SymbolInterval min="2" max="3" file="{ADAGUC_DATASET_DIR}/resources/symbols/lightning/ground.png"/>
+    <LegendGraphic value="{ADAGUC_DATASET_DIR}/resources/symbols/lightning/legend.png"/>
+  </Style>
+
+  <Layer type="database">
+    <Name>lightning</Name>
+    <Title>Lightning events</Title>
+    <Variable>discharge1.event_type</Variable>
+    <FilePath filter="^LGT_NL25_LAM_05M_.*\.h5$">{ADAGUC_DATA_DIR}/lgt/</FilePath>
+    <Dimension name="time" units="ISO8601" interval="PT5M" default="max">time</Dimension>
+    <Styles>lightning_event_type</Styles>
+  </Layer>
+
+  <Style name="lightning_count" title="Discharges per km2" abstract="Number of discharges per 1x1 km pixel in five minutes">
+    <RenderMethod>generic</RenderMethod>
+    <ShadeInterval min="1" max="2" label="1" fillcolor="#FFE066"/>
+    <ShadeInterval min="2" max="3" label="2" fillcolor="#FFA500"/>
+    <ShadeInterval min="3" max="5" label="3-4" fillcolor="#FF4500"/>
+    <ShadeInterval min="5" max="10" label="5-9" fillcolor="#C80000"/>
+    <ShadeInterval min="10" max="255" label="10 and more" fillcolor="#800080"/>
+  </Style>
+
+  <Layer type="database">
+    <Name>lightning_count_all</Name>
+    <Title>Lightning discharges per km2</Title>
+    <DataReader mode="grid">HDF5</DataReader>
+    <Variable>image1.image_data</Variable>
+    <FilePath filter="^LGT_NL25_LAM_05M_.*\.h5$">{ADAGUC_DATA_DIR}/lgt/</FilePath>
+    <Dimension name="time" units="ISO8601" interval="PT5M" default="max">time</Dimension>
+    <Styles>lightning_count</Styles>
+  </Layer>
+
+  <Layer type="database">
+    <Name>lightning_count_cg</Name>
+    <Title>Cloud to ground discharges per km2</Title>
+    <DataReader mode="grid">HDF5</DataReader>
+    <Variable>image2.image_data</Variable>
+    <FilePath filter="^LGT_NL25_LAM_05M_.*\.h5$">{ADAGUC_DATA_DIR}/lgt/</FilePath>
+    <Dimension name="time" units="ISO8601" interval="PT5M" default="max">time</Dimension>
+    <Styles>lightning_count</Styles>
+  </Layer>
+</Configuration>
