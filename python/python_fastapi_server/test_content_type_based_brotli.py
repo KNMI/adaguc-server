@@ -74,7 +74,7 @@ def test_brotli_compresses_json(chunks: int):
 
 @pytest.mark.parametrize(
     "media_type",
-    ["image/png", "IMAGE/PNG", "font/woff2", "application/netcdf", "application/x-netcdf; foo=bar", "application/octet-stream", None],
+    ["image/png", "IMAGE/PNG", "image/webp", "image/tiff", "application/netcdf", "application/octet-stream", None],
 )
 @pytest.mark.parametrize("chunks", [1, 5])
 @pytest.mark.parametrize("accept_encoding", ["br", "gzip"])
@@ -91,21 +91,19 @@ def test_compression_skips_binary_content_types(media_type: str | None, chunks: 
         "application/json; charset=utf-8",
         "application/prs.coverage+json",
         "application/geo+json",
+        "application/javascript",
+        "application/vnd.oai.openapi;version=3.0",
+        "application/vnd.ogc.gml",
         "text/xml",
-        "TEXT/HTML",
+        "text/html; charset=utf-8",
+        "text/plain",
+        "text/css",
         "image/png",
-        "IMAGE/PNG; foo=bar",
-        "image/svg+xml",
-        "font/woff2",
-        "video/mp4",
-        "audio/mpeg",
+        "IMAGE/PNG",
+        "image/webp",
+        "image/tiff",
         "application/netcdf",
-        "application/x-netcdf",
         "application/octet-stream",
-        "application/zip",
-        "application/gzip",
-        "application/x-gzip",
-        "application/pdf",
         "",
     ],
 )

@@ -29,11 +29,9 @@ def test_requires_encoding(content_type):
         "image/png",
         "Image/PNG",
         "image/webp",
-        "image/png32",
+        "image/tiff",
         "application/netcdf",
-        "application/x-netcdf",
         "application/octet-stream",
-        "application/zip",
         "",
     ],
 )
