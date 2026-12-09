@@ -7,8 +7,8 @@ import brotli
 from adaguc.CGIRunner import MAX_PARALLEL_PROCESSES
 from starlette.datastructures import Headers
 from starlette.middleware.gzip import GZipResponder, IdentityResponder
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
-from .is_br_encoding_needed import requires_encoding
+from starlette.types import ASGIApp, Receive, Scope, Send
+from .is_br_encoding_needed import DO_NOT_COMPRESS_CONTENT_TYPES
 
 # The default level 9 is about ten times slower than 6 for a few percent smaller responses, e.g. 2.6s instead of 0.23s for 13MB of CoverageJSON
 GZIP_COMPRESSLEVEL = 6
@@ -75,23 +75,14 @@ def get_accepted_encodings(headers: Headers) -> set[str]:
 
 
 class ContentTypeBasedBrotliResponder(IdentityResponder):
-    """Brotli compresses responses whose content type needs it, see requires_encoding. Large body chunks are compressed in a
-    worker thread, so the event loop stays free. Brotli releases the GIL while it compresses."""
+    """Brotli compresses responses, except binary or already compressed content types, see DO_NOT_COMPRESS_CONTENT_TYPES. Large body
+    chunks are compressed in a worker thread, so the event loop stays free. Brotli releases the GIL while it compresses."""
 
     content_encoding = "br"
 
     def __init__(self, app: ASGIApp) -> None:
-        # The content type check is done by requires_encoding, not by the exclude list of IdentityResponder
-        super().__init__(app, MINIMUM_SIZE, exclude_content_types=())
+        super().__init__(app, MINIMUM_SIZE, exclude_content_types=DO_NOT_COMPRESS_CONTENT_TYPES)
         self._compressor: brotli.Compressor | None = None
-
-    async def send_with_compression(self, message: Message) -> None:
-        if message["type"] == "http.response.start" and not requires_encoding(Headers(raw=message.get("headers", []))):
-            # Send this response as it is, like IdentityResponder does for an excluded content type
-            self.content_type_is_excluded = True
-            await self.send(message)
-            return
-        await super().send_with_compression(message)
 
     async def apply_compression(self, body: bytes, *, more_body: bool) -> bytes:
         return await run_brotli(self._compress_body, body, more_body)
@@ -105,7 +96,7 @@ class ContentTypeBasedBrotliResponder(IdentityResponder):
 
 
 class ContentTypeBasedBrotli:
-    """Brotli compresses responses whose content type needs it, see requires_encoding. Clients that do not accept brotli get
+    """Brotli compresses responses, except binary or already compressed content types. Clients that do not accept brotli get
     gzip. Responses smaller than MINIMUM_SIZE bytes are not compressed."""
 
     def __init__(self, app: ASGIApp) -> None:
@@ -120,7 +111,9 @@ class ContentTypeBasedBrotli:
             await br_responder(scope, receive, send)
             return
         if "gzip" in accepted_encodings:
-            gzip_responder = GZipResponder(self.app, MINIMUM_SIZE, compresslevel=GZIP_COMPRESSLEVEL)
+            gzip_responder = GZipResponder(
+                self.app, MINIMUM_SIZE, compresslevel=GZIP_COMPRESSLEVEL, exclude_content_types=DO_NOT_COMPRESS_CONTENT_TYPES
+            )
             await gzip_responder(scope, receive, send)
             return
         await self.app(scope, receive, send)

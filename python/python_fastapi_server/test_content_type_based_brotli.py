@@ -72,11 +72,57 @@ def test_brotli_compresses_json(chunks: int):
     assert brotli.decompress(raw) == BIG_JSON
 
 
-@pytest.mark.parametrize("media_type", ["image/png", "application/netcdf", "application/octet-stream"])
-def test_brotli_skips_binary_content_types(media_type: str):
-    response, raw = get_raw(make_app(BIG_JSON, media_type), "br")
+@pytest.mark.parametrize(
+    "media_type",
+    ["image/png", "IMAGE/PNG", "font/woff2", "application/netcdf", "application/x-netcdf; foo=bar", "application/octet-stream", None],
+)
+@pytest.mark.parametrize("chunks", [1, 5])
+@pytest.mark.parametrize("accept_encoding", ["br", "gzip"])
+def test_compression_skips_binary_content_types(media_type: str | None, chunks: int, accept_encoding: str):
+    response, raw = get_raw(make_app(BIG_JSON, media_type, chunks), accept_encoding)
     assert "Content-Encoding" not in response.headers
     assert raw == BIG_JSON
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "application/json",
+        "application/json; charset=utf-8",
+        "application/prs.coverage+json",
+        "application/geo+json",
+        "text/xml",
+        "TEXT/HTML",
+        "image/png",
+        "IMAGE/PNG; foo=bar",
+        "image/svg+xml",
+        "font/woff2",
+        "video/mp4",
+        "audio/mpeg",
+        "application/netcdf",
+        "application/x-netcdf",
+        "application/octet-stream",
+        "application/zip",
+        "application/gzip",
+        "application/x-gzip",
+        "application/pdf",
+        "",
+    ],
+)
+def test_exclude_list_matches_requires_encoding(content_type: str):
+    """The brotli middleware uses DO_NOT_COMPRESS_CONTENT_TYPES, the redis cache uses requires_encoding: both must agree"""
+    import asyncio
+    from starlette.middleware.gzip import IdentityResponder
+    from routers.is_br_encoding_needed import DO_NOT_COMPRESS_CONTENT_TYPES, requires_encoding
+
+    async def send(message):  # pylint: disable=unused-argument
+        pass
+
+    responder = IdentityResponder(None, 0, exclude_content_types=DO_NOT_COMPRESS_CONTENT_TYPES)
+    responder.send = send
+    start = {"type": "http.response.start", "status": 200, "headers": [(b"content-type", content_type.encode())]}
+    asyncio.run(responder.send_with_compression(start))
+    assert responder.content_type_is_excluded == (not requires_encoding({"Content-Type": content_type}))
 
 
 def test_brotli_skips_small_responses():

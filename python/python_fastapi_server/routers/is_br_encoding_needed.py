@@ -13,6 +13,9 @@ BR_SKIP_SET = {
     "application/pdf",
 }
 BR_SKIP_PREFIXES = ("image/", "video/", "audio/", "font/")
+# The same as an exclude_content_types list for Starlette's IdentityResponder, for brotli and gzip. "" is a response without a
+# content type.
+DO_NOT_COMPRESS_CONTENT_TYPES = (*sorted(BR_SKIP_SET), *(prefix + "*" for prefix in BR_SKIP_PREFIXES), "")
 CONTENT_TYPE_HEADER_LOWER = "content-type"
 
 
