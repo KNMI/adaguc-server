@@ -922,6 +922,23 @@ TEST(smoothRasterField, infAndHugeValuesOnlyAffectTheirOwnWindow) {
   CHECK(wrongOutsideWindows == 0);
 }
 
+TEST(smoothRasterField, hugeValueLeavingRunningSumKeepsPrecision) {
+  // The running sums subtract a value when it leaves the window. Subtracting a huge value would wipe out the small values
+  // summed with it, so the cells after it, in both directions, must still get exactly 1.
+  const int width = 120, height = 100, r = 3;
+  std::vector<float> grid(width * height, 1);
+  grid[60 + 50 * width] = 9.96921e36f;
+  auto smoothed = smoothGrid(grid, width, height, r);
+  int wrongOutsideWindow = 0;
+  for (int y = 0; y < height; y++) {
+    for (int x = 0; x < width; x++) {
+      bool nearHuge = std::abs(x - 60) <= r && std::abs(y - 50) <= r;
+      if (!nearHuge && smoothed[x + y * width] != 1) wrongOutsideWindow++;
+    }
+  }
+  CHECK(wrongOutsideWindow == 0);
+}
+
 TEST(smoothRasterField, matchesBruteForceAcrossTileBorders) {
   // Grid spans several 64x64 tiles, does not divide evenly, and contains nodata.
   const int width = 150, height = 97, r = 3;

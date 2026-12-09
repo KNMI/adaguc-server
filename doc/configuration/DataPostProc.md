@@ -42,6 +42,7 @@ simple unit conversions from Kelvin to Celsius.
 20.  *CDataPostProcessor_AddDataObject*  `algorithm="add_dataobject"`: Adds a new data object (variable) to the layer with a given value
 21.  *CDataPostProcessor_ConvertUnits*  `algorithm="convert_units"`: Does unit conversions to the dataobject(s) of a variable 
 22. *CDPPointsFromFeature*    `algorithm="pointsfromfeature"`: Extracts point/vector data (such as magnitude and direction) from the properties of GeoJSON features.
+23. *CDPPHighLowAreaDetector* `algorithm="highlowareadetector"`: Finds the high and low pressure areas in a grid and marks them with H and L.
 
 New datapost processors can be implemented via
 [CDataPostProcessor.cpp](../../adagucserverEC/CDataPostProcessors/CDataPostProcessor.cpp)
@@ -602,3 +603,24 @@ Using the configuration above results in the following image:
 Because this style uses `RenderMethod=point`, adding `ShadeInterval` elements directly inside the style switches the legend to discrete, instead of a continuous gradient. `<AdditionalLayer>` can be used to draw more than one style over the same (or a related) GeoJSON source in a single request.
 
 See a tutorial [here](/doc/tutorials/Styling_of_vectors_derived_from_GeoJSON_feature_properties_with_pointsfromfeature.md).
+## 23. *CDPPHighLowAreaDetector*  `algorithm="highlowareadetector"`
+
+Finds the highs and lows in a grid, such as sea level pressure. It adds them as points: lows get value 0 and highs value 2. A style draws them with `Point` elements, for example as an L and an H.
+
+- `select`: the variable to look for highs and lows in. It must be a float variable.
+- `a`: spacing between the starting points of the search, in grid cells. Default `10`.
+- `b`: the average. Lows must lie below it and highs above it. Default: the average of all highs and lows found.
+- `c`: how far from `b` a high or low must be to be marked. Default: 1% of `b`.
+
+```xml
+<Style name="highlow_areas">
+  <Legend>bluewhitered</Legend>
+  <Min>990</Min>
+  <Max>1030</Max>
+  <DataPostProc algorithm="highlowareadetector" select="air-pressure-msl" b="1013" c="1" />
+  <Point min="0" max="1" pointstyle="point" discradius="0" dot="false" textoutlinecolor="#FFFFFF" fillcolor="#00000001" textcolor="#0000FF" fontsize="32" textformat=" L"/>
+  <Point min="2" max="3" pointstyle="point" discradius="0" dot="false" textoutlinecolor="#FFFFFF" fillcolor="#00000001" textcolor="#FF0000" fontsize="32" textformat=" H"/>
+</Style>
+```
+
+See the tutorial [Mark high and low pressure areas with H and L](../tutorials/Detect_high_and_low_pressure_areas.md).

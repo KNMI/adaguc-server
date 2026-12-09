@@ -5,6 +5,8 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <numeric>
+#include <optional>
 #include <CImageOperators/smoothRasterField.h>
 #include <CDebugger.h>
 
@@ -15,8 +17,13 @@
 /**Example:
  *
   <Style name="highlow_areas">
-    <DataPostProc algorithm="highlowareadetector"/>
+    <DataPostProc algorithm="highlowareadetector" select="air_pressure_at_sea_level" b="1013" c="1"/>
   </Style>
+
+  Attributes:
+    a: spacing between the starting points of the walks, in grid cells (default 10)
+    b: average value; lows must lie below it and highs above it (default: the average of all lows and highs)
+    c: distance from b that a low or high must reach to be shown (default: 1% of b)
 
 
   <Layer type="database">
@@ -46,6 +53,8 @@ int CDPPHighLowAreaDetector::execute(CServerConfig::XMLE_DataPostProc *proc, CDa
 }
 
 constexpr int smoothingRadius = 16;
+// Lows and highs are found on the strongly smoothed field, then placed on a lightly smoothed one, where the map shows them.
+constexpr int placementSmoothingRadius = 4;
 constexpr int clusterRadius = 48;
 
 // Check the center first so equal values do not cause a move.
@@ -92,12 +101,17 @@ struct PointCluster {
 };
 
 /** Keep the strongest point in each nearby group. */
-std::vector<PointCluster> clusterPoints(const std::vector<i4point> &walkedPoints, const std::vector<double> &data, int w, int h, int wrapWidth, int clusterRadius, bool preferLower) {
+std::vector<PointCluster> clusterPoints(const std::vector<i4point> &walkedPoints, const std::vector<double> &data, int w, int h, int wrapWidth, int clusterRadius, bool preferLower,
+                                        bool doClustering = true) {
   std::vector<PointCluster> candidates;
   for (const auto &p: walkedPoints) {
     double value = data[getGridPointer(p.x, p.y, w, h, wrapWidth)];
     if (std::isfinite(value)) candidates.push_back({.location = p, .value = value});
   }
+  if (!doClustering) {
+    return candidates;
+  }
+
   // Check stronger points first; use position to break ties.
   std::ranges::sort(candidates, [preferLower](const PointCluster &a, const PointCluster &b) {
     if (a.value != b.value) return preferLower ? a.value < b.value : a.value > b.value;
@@ -150,34 +164,88 @@ std::vector<i4point> createGridSeeds(int w, int h, int stride) {
   return seeds;
 }
 
-/** Move toward lower or higher values for up to 100 steps.
- * Return true if a value passed the pressure threshold, even if the walk hit the limit.
- * Pressure thresholds use hPa.
+/** Move point to its lowest (or highest) neighbor.
+ * Returns false when it cannot move: no neighbor is lower (or higher), or the cell has no data.
  */
-bool walkToExtremum(i4point &point, const std::vector<double> &data, int w, int h, int wrapWidth, float threshold, bool preferLower) {
-  // Keep positions inside the grid, including grids with a repeated last longitude.
-  int start = getGridPointer(point.x, point.y, w, h, wrapWidth);
-  point = {.x = start % w, .y = start / w};
-  bool accepted = false;
-  for (size_t i = 0; i < 100; i++) {
-    std::array<double, 9> values;
-    std::array<int, 9> indices;
-    for (size_t j = 0; j < searchWindow.size(); j++) {
-      indices[j] = getGridPointer(point.x + searchWindow[j].x, point.y + searchWindow[j].y, w, h, wrapWidth);
-      // Outside neighbors cannot win the search.
-      values[j] = indices[j] < 0 ? (preferLower ? INFINITY : -INFINITY) : data[indices[j]];
-    }
-    // Stop if the current value is outside the requested pressure range.
-    if (!(preferLower ? values[0] < threshold : values[0] > threshold)) break;
-    accepted = true;
-    auto best = preferLower ? std::ranges::min_element(values) : std::ranges::max_element(values);
-    size_t bestIndex = std::distance(values.begin(), best);
-    // Stop when no neighbor is better than the current cell.
-    if (bestIndex == 0) break;
-    point.x = indices[bestIndex] % w;
-    point.y = indices[bestIndex] / w;
+bool stepToBetterNeighbor(i4point &point, const std::vector<double> &data, int w, int h, int wrapWidth, bool preferLower) {
+  std::array<double, 9> values;
+  std::array<int, 9> indices;
+  for (size_t j = 0; j < searchWindow.size(); j++) {
+    indices[j] = getGridPointer(point.x + searchWindow[j].x, point.y + searchWindow[j].y, w, h, wrapWidth);
+    // Outside neighbors cannot win the search.
+    values[j] = indices[j] < 0 ? (preferLower ? INFINITY : -INFINITY) : data[indices[j]];
   }
-  return accepted;
+  // A cell without data has no direction to walk in; clusterPoints drops it.
+  if (!std::isfinite(values[0])) return false;
+  auto best = preferLower ? std::ranges::min_element(values) : std::ranges::max_element(values);
+  size_t bestIndex = std::distance(values.begin(), best);
+  // The center comes first in searchWindow, so a neighbor only wins when it is strictly better.
+  if (bestIndex == 0) return false;
+  point.x = indices[bestIndex] % w;
+  point.y = indices[bestIndex] / w;
+  return true;
+}
+
+/** Walk every point in place to a low spot (preferLower) or a high spot: a point keeps moving while it can, and stops
+ * where no neighbor is lower (or higher). Every step goes to a strictly lower (or higher) value, so every walk ends.
+ */
+void walkToExtrema(std::vector<i4point> &points, const std::vector<double> &data, int w, int h, int wrapWidth, bool preferLower) {
+  for (auto &point: points) {
+    // Keep positions inside the grid, including grids with a repeated last longitude.
+    int start = getGridPointer(point.x, point.y, w, h, wrapWidth);
+    if (start < 0) continue;
+    point = {.x = start % w, .y = start / w};
+    while (stepToBetterNeighbor(point, data, w, h, wrapWidth, preferLower)) {
+    }
+  }
+}
+
+/** True for a cell in the outer row or column of the grid. A walk that stops there walked off the grid: the low or high
+ * lies beyond it. On a grid that wraps around the world in longitude only the first and last rows are edges.
+ */
+bool isOnGridEdge(const i4point &point, int w, int h, int wrapWidth) {
+  if (point.y == 0 || point.y == h - 1) return true;
+  return wrapWidth == 0 && (point.x == 0 || point.x == w - 1);
+}
+
+/** Removes the walked points that ended on the edge of the grid, in one pass, see isOnGridEdge. */
+void removePointsOnGridEdge(std::vector<i4point> &points, int w, int h, int wrapWidth) {
+  std::erase_if(points, [&](const i4point &point) { return isOnGridEdge(point, w, h, wrapWidth); });
+}
+
+/** Keeps only the lows at least skipDistance below average and the highs at least skipDistance above it. Without an average, the average of all lows and highs together is used; without a
+ * skipDistance, 1% of the average.
+ */
+void removeClustersNearAverage(std::vector<PointCluster> &lowClusters, std::vector<PointCluster> &highClusters, std::optional<double> average = std::nullopt,
+                               std::optional<double> skipDistance = std::nullopt) {
+  if (!average.has_value()) {
+    size_t count = lowClusters.size() + highClusters.size();
+    if (count == 0) return;
+    auto addValue = [](double sum, const PointCluster &cluster) { return sum + cluster.value; };
+    double sum = std::accumulate(lowClusters.begin(), lowClusters.end(), 0.0, addValue);
+    sum = std::accumulate(highClusters.begin(), highClusters.end(), sum, addValue);
+    average = sum / count;
+  }
+  double distance = skipDistance.value_or(std::abs(*average) * 0.01);
+  // A low must lie at least distance below the average and a high at least distance above it. This drops the lows above
+  // the average and the highs below it too: weak dips inside a high and weak bumps inside a low.
+  std::erase_if(lowClusters, [&](const PointCluster &cluster) { return cluster.value > *average - distance; });
+  std::erase_if(highClusters, [&](const PointCluster &cluster) { return cluster.value < *average + distance; });
+}
+
+/** Moves each low (preferLower) or high to the lowest or highest spot it walks to on placementData. The strong smoothing
+ * that finds the lows and highs also pulls them towards the broad side of an uneven low or high, so they are placed on a
+ * lightly smoothed field. A walk that ends on the edge of the grid keeps the found location.
+ */
+void placeClusters(std::vector<PointCluster> &clusters, const std::vector<double> &placementData, int w, int h, int wrapWidth, bool preferLower) {
+  for (auto &cluster: clusters) {
+    i4point point = cluster.location;
+    while (stepToBetterNeighbor(point, placementData, w, h, wrapWidth, preferLower)) {
+    }
+    if (isOnGridEdge(point, w, h, wrapWidth)) continue;
+    cluster.location = point;
+    cluster.value = placementData[getGridPointer(point.x, point.y, w, h, wrapWidth)];
+  }
 }
 
 /** Add each kept point to the map using its style value. */
@@ -210,6 +278,12 @@ int CDPPHighLowAreaDetector::execute(CServerConfig::XMLE_DataPostProc *proc, CDa
     if (value < 1) value = 1;
     stride = value;
   }
+  // Attribute 'b' sets the average and 'c' the distance from it that a low or high must reach to be shown, see
+  // removeClustersNearAverage. Without them the average of all lows and highs is used, and 1% of that average.
+  std::optional<double> skipAverage;
+  std::optional<double> skipDistance;
+  if (!proc->attr.b.empty()) skipAverage = atof(proc->attr.b.c_str());
+  if (!proc->attr.c.empty()) skipDistance = atof(proc->attr.c.c_str());
   const int wrapWidth = getLongitudeWrapWidth(*dataSource);
   auto gridIndexPoint = createGridSeeds((int)dataSource->dWidth, (int)dataSource->dHeight, stride);
 
@@ -237,17 +311,25 @@ int CDPPHighLowAreaDetector::execute(CServerConfig::XMLE_DataPostProc *proc, CDa
     const int h = (int)dataSource->dHeight;
     // Smooth the field before looking for highs and lows.
     auto data = smoothRasterRegion<float>(orgVardata, w, h, {0, 0, w, h}, smoothingRadius, wrapWidth, ob->hasNodataValue, ob->hasNodataValue ? ob->dfNodataValue : NAN);
-    std::vector<i4point> walkedLowPoints;
-    std::vector<i4point> walkedHighPoints;
-    for (const auto &seed: gridIndexPoint) {
-      i4point pLowest = seed;
-      i4point pHighest = seed;
-      if (walkToExtremum(pLowest, data, w, h, wrapWidth, 1010, true)) walkedLowPoints.push_back(pLowest);
-      if (walkToExtremum(pHighest, data, w, h, wrapWidth, 1030, false)) walkedHighPoints.push_back(pHighest);
-    }
+    // Copies of the seeds, each walked in place to its low or high spot.
+    std::vector<i4point> gridIndicesLow = gridIndexPoint;
+    std::vector<i4point> gridIndicesHigh = gridIndexPoint;
+    walkToExtrema(gridIndicesLow, data, w, h, wrapWidth, true);
+    walkToExtrema(gridIndicesHigh, data, w, h, wrapWidth, false);
+    // Walks that ended on the edge of the grid are gone: they have no high or low inside the grid.
+    removePointsOnGridEdge(gridIndicesLow, w, h, wrapWidth);
+    removePointsOnGridEdge(gridIndicesHigh, w, h, wrapWidth);
     // Several walks may reach the same high or low; keep nearby results together.
-    auto lowClusters = clusterPoints(walkedLowPoints, data, w, h, wrapWidth, clusterRadius, true);
-    auto highClusters = clusterPoints(walkedHighPoints, data, w, h, wrapWidth, clusterRadius, false);
+    auto lowClusters = clusterPoints(gridIndicesLow, data, w, h, wrapWidth, clusterRadius, true, true);
+    auto highClusters = clusterPoints(gridIndicesHigh, data, w, h, wrapWidth, clusterRadius, false, true);
+    // Lows and highs close to the average pressure are weak; leave them out.
+    removeClustersNearAverage(lowClusters, highClusters, skipAverage, skipDistance);
+    // Place the remaining lows and highs where the map shows them.
+    if (!lowClusters.empty() || !highClusters.empty()) {
+      auto placementData = smoothRasterRegion<float>(orgVardata, w, h, {0, 0, w, h}, placementSmoothingRadius, wrapWidth, ob->hasNodataValue, ob->hasNodataValue ? ob->dfNodataValue : NAN);
+      placeClusters(lowClusters, placementData, w, h, wrapWidth, true);
+      placeClusters(highClusters, placementData, w, h, wrapWidth, false);
+    }
     CDBDebug("Found %lu low clusters and %lu high clusters", lowClusters.size(), highClusters.size());
 
     // Styles use category 0 for lows and 2 for highs.

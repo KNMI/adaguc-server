@@ -210,3 +210,26 @@ class TestDataPostProcessor(unittest.TestCase):
             f"source=TestDataPostProcessor/{wcs_filename}&SERVICE=WMS&&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=wind-speed-hagl&WIDTH=256&HEIGHT=256&CRS=EPSG%3A3857&BBOX=221991.4964117,6269353.652580505,1023642.9449963,7401450.291427495&STYLES=auto%2Fnearest&FORMAT=image/png&TRANSPARENT=TRUE&&DIM_wind_at_hagl=10&time=2024-06-06T03%3A00%3A00Z&DIM_reference_time=2024-06-05T03%3A00%3A00Z&DIM_member=3&0.47167832666058407",
             tolerance="antialiasing",
         )
+
+    def test_datapostprocessor_highlowareadetector_getmap(self):
+        """Marks highs and lows with H and L, using the default threshold: the average of all highs and lows, and 1% of it"""
+        env = make_adaguc_env("adaguc.tests.highandlowdetection.xml", self.testresultspath, self.expectedoutputsspath)
+        update_db(env)
+        run_adaguc_and_compare_image(
+            env,
+            "test_datapostprocessor_highlowareadetector_getmap.png",
+            "DATASET=adaguc.tests.highandlowdetection&SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=air_pressure_at_sea_level&STYLES=highlow_areas&SRS=EPSG:4326&BBOX=-60,0,70,80&WIDTH=780&HEIGHT=480&FORMAT=image/png&TRANSPARENT=FALSE",
+            tolerance="antialiasing",
+        )
+
+    def test_datapostprocessor_highlowareadetector_average_and_distance_getmap(self):
+        """Attributes b and c set the average (1013 hPa) and the distance from it (1 hPa) that a high or low must reach.
+        Rendered in a projected CRS, so the H and L positions are reprojected."""
+        env = make_adaguc_env("adaguc.tests.highandlowdetection.xml", self.testresultspath, self.expectedoutputsspath)
+        update_db(env)
+        run_adaguc_and_compare_image(
+            env,
+            "test_datapostprocessor_highlowareadetector_average_and_distance_getmap.png",
+            "DATASET=adaguc.tests.highandlowdetection&SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=air_pressure_at_sea_level&STYLES=highlow_areas_1013&CRS=EPSG:3857&BBOX=-6679169,0,7792364,12932243&WIDTH=700&HEIGHT=626&FORMAT=image/png&TRANSPARENT=FALSE",
+            tolerance="antialiasing",
+        )
