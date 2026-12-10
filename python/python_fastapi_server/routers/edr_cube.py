@@ -34,7 +34,7 @@ from .utils.edr_utils import (
 
 
 from .netcdf_to_covjson import netcdf_to_covjson
-from .utils.native_grid import NATIVE_CRS, check_crs, get_native_grid_query
+from .utils.native_grid import MAX_POSITIONS, NATIVE_CRS, check_crs, get_native_grid_query
 from .utils.ogcapi_tools import call_adaguc
 
 router = APIRouter()
@@ -57,8 +57,10 @@ async def get_collection_cube(
     datetime_par: str | None = Query(default=None, alias="datetime"),
     parameter_name: Annotated[str | None, Query(alias="parameter-name", min_length=1)] = None,
     z_par: Annotated[str | None, Query(alias="z", min_length=1)] = None,
-    resolution_x: float | None = None,
-    resolution_y: float | None = None,
+    resolution_x: Annotated[float | None, Query(gt=0, allow_inf_nan=False)] = None,
+    resolution_y: Annotated[float | None, Query(gt=0, allow_inf_nan=False)] = None,
+    positions_x: Annotated[int | None, Query(alias="resolution-x", ge=0, le=MAX_POSITIONS)] = None,
+    positions_y: Annotated[int | None, Query(alias="resolution-y", ge=0, le=MAX_POSITIONS)] = None,
     crs: str | None = None,
 ) -> CovJSONResponse:
     """Returns information in EDR format for a given collection and position"""
@@ -73,6 +75,8 @@ async def get_collection_cube(
         z_par=z_par,
         resolution_x=resolution_x,
         resolution_y=resolution_y,
+        positions_x=positions_x,
+        positions_y=positions_y,
         crs=crs,
     )
 
@@ -92,12 +96,20 @@ async def get_coll_inst_cube(
     datetime_par: str | None = Query(default=None, alias="datetime"),
     parameter_name_par: Annotated[str | None, Query(alias="parameter-name", min_length=1)] = None,
     z_par: Annotated[str | None, Query(alias="z", min_length=1)] = None,
-    resolution_x: float | None = None,
-    resolution_y: float | None = None,
+    resolution_x: Annotated[float | None, Query(gt=0, allow_inf_nan=False)] = None,
+    resolution_y: Annotated[float | None, Query(gt=0, allow_inf_nan=False)] = None,
+    positions_x: Annotated[int | None, Query(alias="resolution-x", ge=0, le=MAX_POSITIONS)] = None,
+    positions_y: Annotated[int | None, Query(alias="resolution-y", ge=0, le=MAX_POSITIONS)] = None,
     crs: str | None = None,
 ) -> CovJSONResponse:
     """Returns information in EDR format for a given collection, instance and position.
-    With crs=native the data is returned on the grid of the source data, for example a rotated pole grid, instead of in EPSG:4326."""
+    With crs=native the data is returned on the grid of the source data, for example a rotated pole grid, instead of in EPSG:4326.
+
+    resolution-x / resolution-y (EDR): the number of positions in x and y. With crs=native every n-th cell of the native
+    grid, for at most that many positions, so the values stay cells of the native grid; 0 gives every cell. Otherwise the
+    width and height of the EPSG:4326 grid. resolution_x / resolution_y (ADAGUC extension, not EDR): the cell size in the
+    units of the crs: degrees for EPSG:4326, native units (like metres or rotated degrees) for crs=native, where it is
+    rounded to a whole number of native cells. Without crs=native, x and y must be given together."""
     allowed_params = [
         "bbox",
         "datetime",
@@ -107,11 +119,22 @@ async def get_coll_inst_cube(
         "crs",
         "resolution_x",
         "resolution_y",
+        "resolution-x",
+        "resolution-y",
     ]
 
     check_crs(crs, allow_native=True, query_type="cube")
-    if crs == NATIVE_CRS and (resolution_x is not None or resolution_y is not None):
-        raise exc_failed_call("resolution_x and resolution_y cannot be combined with crs=native, which returns the cells of the native grid")
+    # A resolution-x or resolution-y of 0 means the default resolution, the same as leaving it out
+    positions_x = positions_x or None
+    positions_y = positions_y or None
+    if (resolution_x is not None or resolution_y is not None) and (positions_x is not None or positions_y is not None):
+        raise exc_failed_call("Use either resolution-x and resolution-y (number of positions) or resolution_x and resolution_y (cell size)")
+    # EPSG:4326 output needs both a width and a height, or both a cell size in x and y. With crs=native an axis without
+    # them keeps every cell.
+    if crs != NATIVE_CRS and (positions_x is None) != (positions_y is None):
+        raise exc_failed_call("resolution-x and resolution-y must be given together without crs=native (0 is the same as leaving them out)")
+    if crs != NATIVE_CRS and (resolution_x is None) != (resolution_y is None):
+        raise exc_failed_call("resolution_x and resolution_y must be given together without crs=native")
 
     metadata = await get_metadata(collection_name, response=response)
 
@@ -151,9 +174,12 @@ async def get_coll_inst_cube(
         if instance:
             query["dim_reference_time"] = instance_to_iso(instance)
         if crs == NATIVE_CRS:
-            query.update(get_native_grid_query(metadata[collection_name][parameter_name]["layer"].get("gridspec"), bbox))
+            gridspec = metadata[collection_name][parameter_name]["layer"].get("gridspec")
+            query.update(get_native_grid_query(gridspec, bbox, positions_x, positions_y, resolution_x, resolution_y))
+        elif positions_x is not None and positions_y is not None:
+            query.update(width=positions_x, height=positions_y)
         elif resolution_x is not None and resolution_y is not None:
-            query.update(resx=resolution_x, resy=resolution_y)
+            query.update(get_cellsize_query(bbox, resolution_x, resolution_y))
         urlrequest = encode_native_query(query, [*custom_dims, vertical_dim])
 
         start = time.time()
@@ -176,6 +202,24 @@ async def get_coll_inst_cube(
         return create_coveragejson_response(coveragejsons[0], response=response)
 
     return create_coveragejson_response(CoverageCollection(coverages=coveragejsons, parameters=parameters), response=response)
+
+
+def get_cellsize_query(bbox: str, resolution_x: float, resolution_y: float) -> dict:
+    """
+    WCS parameters for a cell size (resolution_x/resolution_y) in the units of the bbox. A cell size larger than the bbox
+    gives one cell, as with crs=native; without this adaguc-server rounds the number of cells down to 0 and returns an
+    empty grid. An invalid bbox is left for adaguc-server to refuse.
+    """
+    try:
+        x_min, y_min, x_max, y_max = (float(value) for value in bbox.split(","))
+    except ValueError:
+        return {"resx": resolution_x, "resy": resolution_y}
+    width, height = abs(x_max - x_min), abs(y_max - y_min)
+    # A bbox without a width or height is also left for adaguc-server
+    return {
+        "resx": min(resolution_x, width) if width > 0 else resolution_x,
+        "resy": min(resolution_y, height) if height > 0 else resolution_y,
+    }
 
 
 def get_translate_names(metadata: dict) -> dict:
