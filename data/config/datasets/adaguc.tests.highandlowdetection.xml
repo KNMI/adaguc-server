@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Configuration>
+
+  <!-- Highs and lows with the default threshold: the average of all highs and lows, and 1% of that average -->
+  <Style name="highlow_areas">
+    <Legend>bluewhitered</Legend>
+    <Min>990</Min>
+    <Max>1030</Max>
+    <DataPostProc algorithm="highlowareadetector" select="air-pressure-msl" />
+    <Point min="0" max="1" pointstyle="point" discradius="0" dot="false" textoutlinecolor="#FFFFFF" fillcolor="#00000001" textcolor="#0000FF" fontsize="32" textformat=" L"/>
+    <Point min="2" max="3" pointstyle="point" discradius="0" dot="false" textoutlinecolor="#FFFFFF" fillcolor="#00000001" textcolor="#FF0000" fontsize="32" textformat=" H"/>
+    <ContourLine width="1.3" linecolor="#606060" textcolor="#000000" textstrokecolor="#FFFFFF" textstrokewidth="3" textsize="11" textformatting="%2.0f" interval="4"/>
+    <SmoothingFilter>4</SmoothingFilter>
+    <RenderSettings interpolationmethod="bilinear"/>
+    <ShadeInterval>2</ShadeInterval>
+  </Style>
+
+  <!-- Lows must lie at least 1 hPa below 1013 hPa (b) and highs at least 1 hPa above it (c) -->
+  <Style name="highlow_areas_1013">
+    <Legend>bluewhitered</Legend>
+    <Min>990</Min>
+    <Max>1030</Max>
+    <DataPostProc algorithm="highlowareadetector" select="air-pressure-msl" b="1013" c="1" />
+    <Point min="0" max="1" pointstyle="point" discradius="0" dot="false" textoutlinecolor="#FFFFFF" fillcolor="#00000001" textcolor="#0000FF" fontsize="32" textformat=" L"/>
+    <Point min="2" max="3" pointstyle="point" discradius="0" dot="false" textoutlinecolor="#FFFFFF" fillcolor="#00000001" textcolor="#FF0000" fontsize="32" textformat=" H"/>
+    <ContourLine width="1.3" linecolor="#606060" textcolor="#000000" textstrokecolor="#FFFFFF" textstrokewidth="3" textsize="11" textformatting="%2.0f" interval="4"/>
+    <SmoothingFilter>4</SmoothingFilter>
+    <RenderSettings interpolationmethod="bilinear"/>
+    <ShadeInterval>2</ShadeInterval>
+  </Style>
+
+  <Layer type="database">
+    <Name>air_pressure_at_sea_level</Name>
+    <Title>High/Low pressure areas</Title>
+    <Variable>air-pressure-msl</Variable>
+    <FilePath filter="">{ADAGUC_PATH}data/datasets/pressure-for-h-and-l-detection.nc</FilePath>
+    <Dimension name="time" units="ISO8601" default="min">time</Dimension>
+    <Styles>highlow_areas,highlow_areas_1013</Styles>
+  </Layer>
+  <!-- End of configuration /-->
+</Configuration>

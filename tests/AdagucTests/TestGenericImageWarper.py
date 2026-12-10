@@ -213,3 +213,14 @@ class TestGenericImageWarper:
         assert alpha.shape == (height, 360)
         empty_columns = np.flatnonzero((alpha == 0).any(axis=0)).tolist()
         assert (alpha == 255).all(), f"{(alpha == 0).sum()} transparent pixels, in columns {empty_columns}"
+
+    def test_global_smoothing_wraps_longitude(self):
+        """Smooth across the longitude seam, keeping latitude edges clipped."""
+        env = make_adaguc_env("adaguc.tests.genericrender.xml", self.testresultspath, self.expectedoutputsspath)
+        update_db(env)
+        # Include both longitude edges and both poles.
+        run_adaguc_and_compare_image(
+            env,
+            "global_temperature_smoothed.png",
+            "DATASET=adaguc.tests.genericrender&SERVICE=WMS&VERSION=1.1.1&REQUEST=GetMap&LAYERS=global_temperature_smoothed&STYLES=global_temperature_smoothed&SRS=EPSG:4326&BBOX=-180,-90,180,90&WIDTH=720&HEIGHT=360&FORMAT=image/png&TRANSPARENT=FALSE&TIME=2026-11-11T11:00:00Z",
+        )
