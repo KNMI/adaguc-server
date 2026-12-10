@@ -1,5 +1,10 @@
 **Version X.Y.Z**
 
+- EDR cube accepts `resolution-x`/`resolution-y` (number of positions); with `crs=native` they give every n-th native cell. `resolution_x`/`resolution_y` now also work with `crs=native`. See [Configure_EDR_service.md](doc/tutorials/Configure_EDR_service.md).
+- Documented the grid of EDR cube queries, with figures and an example on a real grid: the default EPSG:4326 grid, `crs=native`, how `resolution-x`/`resolution-y` and `resolution_x`/`resolution_y` set which native cells are returned, and the differences from OGC API EDR 1.2. See [Configure_EDR_service.md](doc/tutorials/Configure_EDR_service.md#resolution-of-cube-queries).
+- New tests for the examples of that documentation, through EDR, on a grid in which every cell holds its own cell number (`test_ogc_api_edr_cube_resolution.py`).
+- EDR returns HTTP 400 instead of 422 for an invalid query parameter.
+
 **Version 10.2.0 - 2026-12-07**
 
 - KNMI HDF5 lightning (LGT) files are read as point data, with one point per lightning event (cloud to ground or cloud to cloud) and one layer per discharge variable, like `discharge1.event_type` and `discharge1.current`. The grids in these files (discharges per km²) are read by a layer with `<DataReader mode="grid">HDF5</DataReader>`. Autowms (`source=`) lists both. See [DataReader](/doc/configuration/DataReader.md) for how discharges become events, and the example dataset [LGT_NL25_LAM_05M](/data/config/datasets/LGT_NL25_LAM_05M.xml).
