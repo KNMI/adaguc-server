@@ -705,6 +705,12 @@ def get_custom_dims_for_collection(metadata: dict, parameter: str = None):
                     "elevation",
                 ]:
                     dim_values = layer["dims"][dim_name]["values"].split(",")
+                    # EDR requires a reference: a description or URI of the dimension definition. Without a known
+                    # definition, describe the dimension by its name and units.
+                    reference = f"Custom dimension {dim_name}"
+                    units = layer["dims"][dim_name].get("units")
+                    if units and units not in ("1", "NA"):
+                        reference += f" (units: {units})"
                     custom_dim = {
                         "id": dim_name,
                         "interval": [
@@ -714,7 +720,7 @@ def get_custom_dims_for_collection(metadata: dict, parameter: str = None):
                             ]
                         ],
                         "values": dim_values,  ##["R51/0/1"],  # dim_values,
-                        "reference": "https://www.ecmwf.int/sites/default/files/elibrary/2012/14557-ecmwf-ensemble-prediction-system.pdf",  # f"custom_{dim_name}",
+                        "reference": reference,
                     }
                     custom.append(custom_dim)
         return custom if len(custom) > 0 else None

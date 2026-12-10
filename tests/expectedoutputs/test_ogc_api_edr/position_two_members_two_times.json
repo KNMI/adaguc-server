@@ -54,7 +54,7 @@
           "type": "Parameter",
           "id": "mymemberdata",
           "label": {
-            "en:": "mydata"
+            "en": "mydata"
           },
           "observedProperty": {
             "id": "https://vocab.nerc.ac.uk/standard_name/mydata",
@@ -140,7 +140,7 @@
           "type": "Parameter",
           "id": "mymemberdata",
           "label": {
-            "en:": "mydata"
+            "en": "mydata"
           },
           "observedProperty": {
             "id": "https://vocab.nerc.ac.uk/standard_name/mydata",

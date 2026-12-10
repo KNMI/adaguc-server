@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Configuration>
+  <!-- Shaped like the PASCAL risks: several custom dimensions (risk_profile, time_window and radius) on one layer -->
+  <Style name="pascal-risks">
+    <Legend fixedclasses="true">bluewhitered</Legend>
+    <Min>0</Min>
+    <Max>100</Max>
+    <RenderMethod>generic</RenderMethod>
+  </Style>
+
+  <Layer type="database">
+    <Name>pascal-risks-visibility</Name>
+    <Title>PASCAL Visibility</Title>
+    <Group collection="risks" />
+    <FilePath filter="">{ADAGUC_PATH}data/datasets/pascal/pascal-risks-two-custom-dims.nc</FilePath>
+    <Variable>probabilities</Variable>
+    <Dimension name="time_window" units="hour" default="24" type="custom">time_window</Dimension>
+    <Dimension name="time" units="ISO8601" interval="PT1H" default="min" type="time">time</Dimension>
+    <Dimension name="risk_profile" default="Visibility lt 800 m." type="custom">risk_profile</Dimension>
+    <Dimension name="forecast_reference_time" units="ISO8601" type="reference_time">reference_time</Dimension>
+    <Dimension name="radius" units="degrees" type="custom">radius</Dimension>
+    <Styles>pascal-risks</Styles>
+  </Layer>
+</Configuration>

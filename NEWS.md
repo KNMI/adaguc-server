@@ -1,5 +1,8 @@
 **Version X.Y.Z**
 
+- Fixed EDR position and cube queries with more than one custom dimension (like `risk_profile` and `time_window`): `risk_profile=*` returned only the first risk profile. Now each combination of values gives its own coverage, labelled with all its custom dimensions.
+- EDR parameter labels use the language tag `en` instead of `en:`, and the `reference` of a custom dimension describes the dimension instead of linking to an ECMWF ensemble paper.
+
 **Version 10.2.0 - 2026-12-07**
 
 - KNMI HDF5 lightning (LGT) files are read as point data, with one point per lightning event (cloud to ground or cloud to cloud) and one layer per discharge variable, like `discharge1.event_type` and `discharge1.current`. The grids in these files (discharges per km²) are read by a layer with `<DataReader mode="grid">HDF5</DataReader>`. Autowms (`source=`) lists both. See [DataReader](/doc/configuration/DataReader.md) for how discharges become events, and the example dataset [LGT_NL25_LAM_05M](/data/config/datasets/LGT_NL25_LAM_05M.xml).

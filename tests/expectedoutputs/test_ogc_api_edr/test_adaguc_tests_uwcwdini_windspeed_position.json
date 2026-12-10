@@ -57,7 +57,7 @@
       "type": "Parameter",
       "id": "wind-speed-hagl",
       "label": {
-        "en:": "Wind speed 10m"
+        "en": "Wind speed 10m"
       },
       "observedProperty": {
         "id": "https://vocab.nerc.ac.uk/standard_name/wind_speed",
