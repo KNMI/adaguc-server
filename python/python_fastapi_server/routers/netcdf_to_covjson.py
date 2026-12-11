@@ -17,9 +17,9 @@ from covjson_pydantic.domain import Domain
 from covjson_pydantic.domain import DomainType
 from covjson_pydantic.domain import ValuesAxis
 from covjson_pydantic.ndarray import NdArrayFloat
-from covjson_pydantic.ndarray import TiledNdArrayFloat
+from covjson_pydantic.ndarray import TiledNdArray
 from covjson_pydantic.observed_property import ObservedProperty
-from covjson_pydantic.parameter import Parameter
+from covjson_pydantic.parameter import Parameter, Parameters
 from covjson_pydantic.reference_system import ReferenceSystem
 from covjson_pydantic.reference_system import ReferenceSystemConnectionObject
 from covjson_pydantic.unit import Symbol
@@ -197,8 +197,8 @@ def netcdf_to_covjson(
     """
 
     axes: dict[str, ValuesAxis[AwareDatetime] | ValuesAxis[str] | ValuesAxis[float]] = {}
-    ranges: dict[str, NdArrayFloat | TiledNdArrayFloat | AnyUrl] = {}
-    parameters: dict[str, Parameter] = {}
+    ranges: dict[str, NdArrayFloat | TiledNdArray | AnyUrl] = {}
+    parameters = dict()
 
     # float ta(time, height, y, x) ;
     netcdfdimname_to_covdimname = {"x": "x", "y": "y", "time": "t"}
@@ -303,6 +303,6 @@ def netcdf_to_covjson(
 
             ranges[layer_name] = NdArrayFloat(axisNames=axisnames, shape=shape, values=coverage_values(values))
             domain = Domain(domainType=DomainType.grid, axes=axes, referencing=referencing, **custom)
-            coverages.append(Coverage(domain=domain, ranges=ranges, parameters=parameters))
+            coverages.append(Coverage(domain=domain, ranges=ranges, parameters=Parameters(**parameters)))
 
     return coverages

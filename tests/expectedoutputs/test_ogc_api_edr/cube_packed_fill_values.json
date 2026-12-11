@@ -77,7 +77,7 @@
             "unit": {
                 "symbol": {
                     "value": "unknown",
-                    "type": "http://www.opengis.net/def/uom/UCUM"
+                    "type": "http://www.opengis.net/def/uom/UCUM/"
                 }
             }
         }

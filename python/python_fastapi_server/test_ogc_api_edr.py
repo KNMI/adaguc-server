@@ -143,7 +143,7 @@ def test_collections(client: TestClient):
         "unit": {
             "symbol": {
                 "value": "km",
-                "type": "http://www.opengis.net/def/uom/UCUM",
+                "type": "http://www.opengis.net/def/uom/UCUM/",
             }
         },
         "observedProperty": {
@@ -164,7 +164,7 @@ def test_collections(client: TestClient):
         "unit": {
             "symbol": {
                 "value": "new_units",
-                "type": "http://www.opengis.net/def/uom/UCUM",
+                "type": "http://www.opengis.net/def/uom/UCUM/",
             }
         },
         "observedProperty": {
@@ -1297,7 +1297,9 @@ ROTATED_POLE_CUBE_URL = "/edr/collections/adaguc.tests.rotatedpole_edr.rotatedpo
 # With crs=native the bbox is in the coordinates of the native grid, here rotated degrees
 NATIVE_BBOX = (-1.0, -1.5, 0.5, 0.2)
 ROTATED_POLE_NATIVE_CUBE_URL = (
-    "/edr/collections/adaguc.tests.rotatedpole_edr.rotatedpole/cube?bbox=" + ",".join(str(v) for v in NATIVE_BBOX) + "&parameter-name=pr_adjust&crs=native"
+    "/edr/collections/adaguc.tests.rotatedpole_edr.rotatedpole/cube?bbox="
+    + ",".join(str(v) for v in NATIVE_BBOX)
+    + "&parameter-name=pr_adjust&crs=native"
 )
 
 
@@ -1349,7 +1351,12 @@ def test_cube_native_grid_extent(client: TestClient):
     source_x, source_y = source.variables["x"][:], source.variables["y"][:]
     cellsize_x, cellsize_y = abs(source_x[1] - source_x[0]), abs(source_y[1] - source_y[0])
     # The outer cell edges of the grid, in rotated degrees
-    expected_bbox = [source_x.min() - cellsize_x / 2, source_y.min() - cellsize_y / 2, source_x.max() + cellsize_x / 2, source_y.max() + cellsize_y / 2]
+    expected_bbox = [
+        source_x.min() - cellsize_x / 2,
+        source_y.min() - cellsize_y / 2,
+        source_x.max() + cellsize_x / 2,
+        source_y.max() + cellsize_y / 2,
+    ]
     assert native["bbox"] == pytest.approx(expected_bbox, abs=1e-4)
     assert native["cellsize"] == pytest.approx([cellsize_x, cellsize_y], abs=1e-6)
     assert native["size"] == [len(source_x), len(source_y)]
@@ -1399,7 +1406,13 @@ def test_cube_native_grid_instance(client: TestClient):
     assert coverage["domain"]["referencing"][0]["system"] == {"type": "ProjectedCRS", "id": "http://www.opengis.net/def/crs/EPSG/0/3857"}
 
     source = netCDF4.Dataset(
-        os.path.join(os.environ["ADAGUC_PATH"], "data", "datasets", "arcustest_uwcw", "uwcw_ha43ens_nl_2km_wind-speed-hagl_geoweb_nc_20240605T03_5x5.nc")
+        os.path.join(
+            os.environ["ADAGUC_PATH"],
+            "data",
+            "datasets",
+            "arcustest_uwcw",
+            "uwcw_ha43ens_nl_2km_wind-speed-hagl_geoweb_nc_20240605T03_5x5.nc",
+        )
     )
     axes = coverage["domain"]["axes"]
     assert np.allclose(sorted(axes["x"]["values"]), native_cells_in_bbox(source.variables["x"][:], bbox[0], bbox[2]))
@@ -1423,7 +1436,8 @@ def test_cube_native_grid_bbox_on_cell_edges(client: TestClient):
         source_y[0] + (9 + 0.5) * cellsize_y,
     )
     resp = client.get(
-        "/edr/collections/adaguc.tests.rotatedpole_edr.rotatedpole/cube?parameter-name=pr_adjust&crs=native&bbox=" + ",".join(repr(float(v)) for v in bbox)
+        "/edr/collections/adaguc.tests.rotatedpole_edr.rotatedpole/cube?parameter-name=pr_adjust&crs=native&bbox="
+        + ",".join(repr(float(v)) for v in bbox)
     )
     assert resp.status_code == 200, resp.text
     axes = resp.json()["domain"]["axes"]
@@ -1462,7 +1476,10 @@ def test_native_crs_is_only_for_cube_queries(client: TestClient):
     assert client.get(trajectory, params=params | {"crs": "native"}).status_code == 400
     # Like the cube, position accepts every spelling of EPSG:4326
     position = {"coords": "POINT(5 52)", "parameter-name": "pr_adjust"}
-    assert client.get(rotated + "/position", params=position | {"crs": "CRS84"}).json() == client.get(rotated + "/position", params=position).json()
+    assert (
+        client.get(rotated + "/position", params=position | {"crs": "CRS84"}).json()
+        == client.get(rotated + "/position", params=position).json()
+    )
 
 
 def test_cube_native_grid_cellsize():
@@ -1553,7 +1570,9 @@ def test_cube_native_grid_resolution(client: TestClient, positions, step):
     collection = client.get(ROTATED_POLE_COLLECTION_URL).json()
     native = next(d for d in collection["data_queries"]["cube"]["link"]["variables"]["crs_details"] if d["crs"] == "native")
     resp = client.get(
-        ROTATED_POLE_COLLECTION_URL + "/cube?parameter-name=pr_adjust&crs=native&bbox=" + ",".join(repr(float(v)) for v in native["bbox"])
+        ROTATED_POLE_COLLECTION_URL
+        + "/cube?parameter-name=pr_adjust&crs=native&bbox="
+        + ",".join(repr(float(v)) for v in native["bbox"])
         + f"&resolution-x={positions[0]}&resolution-y={positions[1]}"
     )
     assert resp.status_code == 200, resp.text
@@ -1594,10 +1613,14 @@ def test_cube_native_grid_resolution_orientation(client: TestClient, orientation
     url = f"/edr/collections/adaguc.tests.native_grid_orientation.{orientation}"
     collection = client.get(url).json()
     native = next(d for d in collection["data_queries"]["cube"]["link"]["variables"]["crs_details"] if d["crs"] == "native")
-    resp = client.get(url + f"/cube?parameter-name=cell_{orientation}&crs=native&bbox=" + ",".join(repr(float(v)) for v in native["bbox"]) + "&" + query)
+    resp = client.get(
+        url + f"/cube?parameter-name=cell_{orientation}&crs=native&bbox=" + ",".join(repr(float(v)) for v in native["bbox"]) + "&" + query
+    )
     assert resp.status_code == 200, resp.text
     coverage = resp.json()
-    with netCDF4.Dataset(os.path.join(os.environ["ADAGUC_PATH"], "data", "datasets", "native_grid_orientation", f"{orientation}.nc")) as source:
+    with netCDF4.Dataset(
+        os.path.join(os.environ["ADAGUC_PATH"], "data", "datasets", "native_grid_orientation", f"{orientation}.nc")
+    ) as source:
         grid_x, grid_y = np.sort(source.variables["x"][:]), np.sort(source.variables["y"][:])
     x, y = coverage["domain"]["axes"]["x"]["values"], coverage["domain"]["axes"]["y"]["values"]
     ranges = coverage["ranges"][f"cell_{orientation}"]
@@ -1636,7 +1659,9 @@ def test_cube_native_grid_resolution_one_position(client: TestClient):
     collection = client.get(ROTATED_POLE_COLLECTION_URL).json()
     native = next(d for d in collection["data_queries"]["cube"]["link"]["variables"]["crs_details"] if d["crs"] == "native")
     resp = client.get(
-        ROTATED_POLE_COLLECTION_URL + "/cube?parameter-name=pr_adjust&crs=native&bbox=" + ",".join(repr(float(v)) for v in native["bbox"])
+        ROTATED_POLE_COLLECTION_URL
+        + "/cube?parameter-name=pr_adjust&crs=native&bbox="
+        + ",".join(repr(float(v)) for v in native["bbox"])
         + "&resolution-x=1&resolution-y=1"
     )
     assert resp.status_code == 200, resp.text
@@ -1717,7 +1742,10 @@ def test_openapi_describes_invalid_parameters_as_400(client: TestClient):
         (ROTATED_POLE_CUBE_URL + "&resolution-x=0", ROTATED_POLE_CUBE_URL),
         (ROTATED_POLE_CUBE_URL + "&resolution-x=0&resolution-y=0", ROTATED_POLE_CUBE_URL),
         # and can be combined with resolution_x/resolution_y
-        (ROTATED_POLE_CUBE_URL + "&resolution-x=0&resolution_x=0.5&resolution_y=0.5", ROTATED_POLE_CUBE_URL + "&resolution_x=0.5&resolution_y=0.5"),
+        (
+            ROTATED_POLE_CUBE_URL + "&resolution-x=0&resolution_x=0.5&resolution_y=0.5",
+            ROTATED_POLE_CUBE_URL + "&resolution_x=0.5&resolution_y=0.5",
+        ),
     ],
 )
 def test_cube_resolution_positions_zero_is_default(client: TestClient, query, same_as):

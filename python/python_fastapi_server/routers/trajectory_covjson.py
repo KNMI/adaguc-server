@@ -4,42 +4,23 @@ covjson-pydantic 0.5 supports tuple axes but does not yet define Section.
 Keep the additional domain model local to this endpoint.
 """
 
+from __future__ import annotations
+
 import math
 from collections import defaultdict
 from collections.abc import Iterator
-from typing import Any, Literal
+from typing import Any
 
-from covjson_pydantic.base_models import CovJsonBaseModel
 from covjson_pydantic.coverage import Coverage, CoverageCollection
-from covjson_pydantic.domain import ValuesAxis
+from covjson_pydantic.domain import Axes, Domain, ValuesAxis
 from covjson_pydantic.ndarray import NdArrayFloat
 from covjson_pydantic.observed_property import ObservedProperty
-from covjson_pydantic.parameter import Parameter
+from covjson_pydantic.parameter import Parameter, Parameters
 from covjson_pydantic.reference_system import ReferenceSystem, ReferenceSystemConnectionObject
 from covjson_pydantic.unit import Symbol, Unit
 
 from .utils.edr_exception import EdrException
 from .utils.edr_utils import SYMBOL_TYPE_URL, get_param_metadata, numeric_vertical_coordinate, vertical_dimension
-
-
-class SectionAxes(CovJsonBaseModel):
-    z: ValuesAxis[float]
-    composite: ValuesAxis[tuple[str, float, float]]
-
-
-class SectionDomain(CovJsonBaseModel, extra="allow"):
-    type: Literal["Domain"] = "Domain"
-    domainType: Literal["Section"] = "Section"
-    axes: SectionAxes
-    referencing: list[ReferenceSystemConnectionObject]
-
-
-class SectionCoverage(Coverage):
-    domain: SectionDomain
-
-
-class SectionCoverageCollection(CoverageCollection):
-    coverages: list[SectionCoverage]
 
 
 def leaves(data: Any, dimensions: list[str], keys: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], Any]]:
@@ -67,14 +48,12 @@ def custom_value(value: str) -> float | str:
         return value
 
 
-def sections_from_response(
-    data: list[dict[str, Any]], metadata: dict[str, Any], collection_name: str
-) -> SectionCoverage | SectionCoverageCollection:
+def sections_from_response(data: list[dict[str, Any]], metadata: dict[str, Any], collection_name: str) -> Coverage | CoverageCollection:
     by_layer: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for sample in data:
         by_layer[sample["layername"]].append(sample)
 
-    coverages: list[SectionCoverage] = []
+    coverages: list[Coverage] = []
     for layer_name, samples in by_layer.items():
         layer = metadata[layer_name]
         vertical = vertical_dimension(layer)
@@ -104,6 +83,8 @@ def sections_from_response(
             observedProperty=ObservedProperty(id=md["observed_property_id"], label={"en": md["observed_property_label"]}),
             unit=Unit(symbol=Symbol(value=md["parameter_unit"], type=SYMBOL_TYPE_URL)),
         )
+        parameters = {}
+        parameters[layer_name] = parameter
         referencing = [
             ReferenceSystemConnectionObject(
                 coordinates=["x", "y"],
@@ -122,16 +103,17 @@ def sections_from_response(
                 f"custom:{dim}": custom_value(value) for dim, value in custom_dims if not layer["dims"].get(dim, {}).get("hidden", False)
             }
             coverages.append(
-                SectionCoverage(
-                    domain=SectionDomain(
-                        axes=SectionAxes(
+                Coverage(
+                    domain=Domain(
+                        domainType="Section",
+                        axes=Axes(
                             z=ValuesAxis[float](values=levels),
                             composite=ValuesAxis[tuple[str, float, float]](dataType="tuple", coordinates=["t", "x", "y"], values=composite),
                         ),
                         referencing=referencing,
                         **custom,
                     ),
-                    parameters={layer_name: parameter},
+                    parameters=Parameters(**parameters),
                     ranges={layer_name: NdArrayFloat(axisNames=["z", "composite"], shape=[len(levels), len(composite)], values=values)},
                 )
             )
@@ -142,6 +124,7 @@ def sections_from_response(
     if len(coverages) == 1:
         return coverages[0]
 
-    return SectionCoverageCollection(
-        coverages=coverages, parameters={name: p for coverage in coverages for name, p in coverage.parameters.items()}
+    return CoverageCollection(
+        coverages=coverages,
+        parameters=Parameters({name: p for coverage in coverages for name, p in coverage.parameters.model_dump().items()}),
     )

@@ -60,7 +60,7 @@
           "type": "Parameter",
           "id": "wind-hagl.speed_component",
           "label": {
-            "en:": "Wind 10m flags (speed_component)"
+            "en": "Wind 10m flags (speed_component)"
           },
           "observedProperty": {
             "id": "https://vocab.nerc.ac.uk/standard_name/wind_speed",
@@ -71,7 +71,7 @@
           "unit": {
             "symbol": {
               "value": "kts",
-              "type": "http://www.opengis.net/def/uom/UCUM"
+              "type": "http://www.opengis.net/def/uom/UCUM/"
             }
           }
         }
@@ -158,7 +158,7 @@
           "type": "Parameter",
           "id": "wind-hagl.direction_component",
           "label": {
-            "en:": "Wind 10m flags (direction_component)"
+            "en": "Wind 10m flags (direction_component)"
           },
           "observedProperty": {
             "id": "https://vocab.nerc.ac.uk/standard_name/wind_direction",
@@ -169,7 +169,7 @@
           "unit": {
             "symbol": {
               "value": "degrees",
-              "type": "http://www.opengis.net/def/uom/UCUM"
+              "type": "http://www.opengis.net/def/uom/UCUM/"
             }
           }
         }
@@ -256,7 +256,7 @@
           "type": "Parameter",
           "id": "wind-hagl.eastward_component",
           "label": {
-            "en:": "Wind 10m flags (eastward_component)"
+            "en": "Wind 10m flags (eastward_component)"
           },
           "observedProperty": {
             "id": "https://vocab.nerc.ac.uk/standard_name/eastward_wind",
@@ -267,7 +267,7 @@
           "unit": {
             "symbol": {
               "value": "kts",
-              "type": "http://www.opengis.net/def/uom/UCUM"
+              "type": "http://www.opengis.net/def/uom/UCUM/"
             }
           }
         }
@@ -354,7 +354,7 @@
           "type": "Parameter",
           "id": "wind-hagl.northward_component",
           "label": {
-            "en:": "Wind 10m flags (northward_component)"
+            "en": "Wind 10m flags (northward_component)"
           },
           "observedProperty": {
             "id": "https://vocab.nerc.ac.uk/standard_name/northward_wind",
@@ -365,7 +365,7 @@
           "unit": {
             "symbol": {
               "value": "kts",
-              "type": "http://www.opengis.net/def/uom/UCUM"
+              "type": "http://www.opengis.net/def/uom/UCUM/"
             }
           }
         }
@@ -452,7 +452,7 @@
           "type": "Parameter",
           "id": "wind-hagl.x-wind-hagl",
           "label": {
-            "en:": "Wind 10m flags (x-wind-hagl)"
+            "en": "Wind 10m flags (x-wind-hagl)"
           },
           "observedProperty": {
             "id": "https://vocab.nerc.ac.uk/standard_name/x_wind",
@@ -463,7 +463,7 @@
           "unit": {
             "symbol": {
               "value": "kts",
-              "type": "http://www.opengis.net/def/uom/UCUM"
+              "type": "http://www.opengis.net/def/uom/UCUM/"
             }
           }
         }
@@ -550,7 +550,7 @@
           "type": "Parameter",
           "id": "wind-hagl.y-wind-hagl",
           "label": {
-            "en:": "Wind 10m flags (y-wind-hagl)"
+            "en": "Wind 10m flags (y-wind-hagl)"
           },
           "observedProperty": {
             "id": "https://vocab.nerc.ac.uk/standard_name/y_wind",
@@ -561,7 +561,7 @@
           "unit": {
             "symbol": {
               "value": "kts",
-              "type": "http://www.opengis.net/def/uom/UCUM"
+              "type": "http://www.opengis.net/def/uom/UCUM/"
             }
           }
         }
