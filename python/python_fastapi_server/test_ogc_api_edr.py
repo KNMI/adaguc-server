@@ -1631,6 +1631,49 @@ def test_cube_resolution_positions_epsg4326(client: TestClient):
     assert len(axes["x"]["values"]) == 12 and len(axes["y"]["values"]) == 8
 
 
+def test_cube_coordinates_have_no_storage_noise(client: TestClient):
+    """The coordinates of the axes are written with the digits they have, like -13.35 instead of -13.350000000000001"""
+    axes = client.get(ROTATED_POLE_CUBE_URL).json()["domain"]["axes"]
+    assert all(float(f"{value:.12g}") == value for axis in ("x", "y") for value in axes[axis]["values"])
+
+
+def test_cube_layers_that_share_a_variable_keep_their_own_name_and_units(client: TestClient):
+    """Layers of the same variable, here wind speed in knots and in m/s: the name of the requested parameter and the units of its values"""
+    url = "/edr/collections/adaguc.tests.arcus_uwcw.hagl_member/cube?bbox=4,51,7,53&resolution-x=2&resolution-y=2&parameter-name="
+    for parameter, unit in (("wind_speed_hagl_kts", "kts"), ("wind_speed_hagl_ms", "m/s")):
+        coverage = client.get(url + parameter).json()
+        assert list(coverage["ranges"]) == [parameter]
+        assert coverage["parameters"][parameter]["unit"]["symbol"]["value"] == unit
+
+
+@pytest.mark.parametrize("crs", ["", "&crs=native&bbox=-1,-3,1,-1"])
+def test_cube_layer_with_more_than_one_variable(client: TestClient, crs):
+    """A layer with more than one variable, here wind components: a coverage for each, named "<parameter>.<variable>", with its own units"""
+    url = "/edr/collections/adaguc_tests_uwcwdini_windcomponents/cube?parameter-name=wind-hagl&bbox=4,51,7,53&resolution-x=2&resolution-y=2"
+    coverages = client.get(url + crs).json()["coverages"]
+    units = {name: parameter["unit"]["symbol"]["value"] for coverage in coverages for name, parameter in coverage["parameters"].items()}
+    assert all(name.startswith("wind-hagl.") for name in units)
+    assert units["wind-hagl.speed_component"] == "kts" and units["wind-hagl.direction_component"] == "degrees"
+
+
+def test_cube_values_are_where_the_axes_say(client: TestClient):
+    """
+    A cube of two time steps and four levels: the range has the axes t, z, y, x, each with a reference system, and every
+    value is at the place that those axes give it. The values of this file tell their level and time.
+    """
+    url = "/edr/collections/testcollection.testcollection/cube?bbox=5.5,52.5,7.5,53.5&parameter-name=testdata"
+    resp = client.get(url + "&datetime=2024-06-01T01:00:00Z/2024-06-01T02:00:00Z&z=*")
+    assert resp.status_code == 200, resp.text
+    referenced = {axis: connection["system"] for connection in resp.json()["domain"]["referencing"] for axis in connection["coordinates"]}
+    assert set(referenced) == {"x", "y", "z", "t"} and referenced["z"] == {"type": "VerticalCRS", "description": {"en": "height"}}
+    testdata = resp.json()["ranges"]["testdata"]
+    assert testdata["axisNames"] == ["t", "z", "y", "x"] and testdata["shape"] == [2, 4, 1, 2]
+    values = np.array(testdata["values"]).reshape(testdata["shape"])
+    for time_index in range(2):
+        for level_index in range(4):
+            assert values[time_index, level_index, 0, 0] == level_index * 100000 + time_index * 10000 + 101
+
+
 def test_cube_native_grid_resolution_one_position(client: TestClient):
     """resolution-x=1&resolution-y=1 with crs=native returns one native cell: the middle cell of the grid, not a resampled grid"""
     collection = client.get(ROTATED_POLE_COLLECTION_URL).json()
