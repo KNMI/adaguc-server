@@ -87,7 +87,7 @@
                     "type": "Parameter",
                     "id": "weather_code_24h_gl",
                     "label": {
-                        "en": "Weather code past 24hrs at ground level"
+                        "en:": "Weather code past 24hrs at ground level"
                     },
                     "observedProperty": {
                         "id": "https://vocab.nerc.ac.uk/standard_name/weather_code",
@@ -264,7 +264,7 @@
                     "type": "Parameter",
                     "id": "weather_code_gl",
                     "label": {
-                        "en": "Weather code since previous time step at ground level"
+                        "en:": "Weather code since previous time step at ground level"
                     },
                     "observedProperty": {
                         "id": "https://vocab.nerc.ac.uk/standard_name/weather_code",

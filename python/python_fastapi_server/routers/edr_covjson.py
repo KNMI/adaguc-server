@@ -156,7 +156,7 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
             observedProperty=observed_property,
             # description={"en":param_metadata["wms_layer_title"]}, # TODO in follow up
             unit=unit,
-            label={"en": param_metadata["parameter_label"]},
+            label={"en:": param_metadata["parameter_label"]},
         )
 
         parameters[param_id] = param

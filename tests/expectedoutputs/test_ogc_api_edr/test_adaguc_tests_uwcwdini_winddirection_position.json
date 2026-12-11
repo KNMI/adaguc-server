@@ -57,7 +57,7 @@
       "type": "Parameter",
       "id": "wind-direction-hagl",
       "label": {
-        "en": "Wind direction 10m"
+        "en:": "Wind direction 10m"
       },
       "observedProperty": {
         "id": "https://vocab.nerc.ac.uk/standard_name/wind_direction",

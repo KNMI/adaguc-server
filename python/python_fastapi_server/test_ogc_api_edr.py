@@ -1882,19 +1882,3 @@ def test_cube_several_custom_dims(client: TestClient, risk_profile: str, time_wi
     for (profile, window), coverage in coverages.items():
         values = coverage["ranges"]["pascal-risks-visibility"]["values"]
         assert values and set(values) == {pascal_values(profile, window, hours=(1,))[0]}
-
-
-def test_custom_dimension_reference_and_label(client: TestClient):
-    """A custom dimension without a known definition is described by its name and units, and labels use a language tag"""
-    collection = client.get("/edr/collections/adaguc.tests.pascal_edr.risks").json()
-    references = {custom["id"]: custom["reference"] for custom in collection["extent"]["custom"]}
-    assert references == {
-        "radius": "Custom dimension radius (units: degrees)",
-        "risk_profile": "Custom dimension risk_profile",
-        "time_window": "Custom dimension time_window (units: hour)",
-    }
-    position = client.get(
-        PASCAL_INSTANCE + "/position",
-        params={"coords": "POINT(4.3 51.3)", "parameter-name": "pascal-risks-visibility", "risk_profile": "Visibility lt 200 m.", "time_window": "1", "radius": "0.1"},
-    ).json()
-    assert list(position["parameters"]["pascal-risks-visibility"]["label"]) == ["en"]

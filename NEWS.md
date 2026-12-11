@@ -5,7 +5,6 @@
 - New tests for the examples of that documentation, through EDR, on a grid in which every cell holds its own cell number (`test_ogc_api_edr_cube_resolution.py`).
 - EDR returns HTTP 400 instead of 422 for an invalid query parameter.
 - Fixed EDR position and cube queries with more than one custom dimension (like `risk_profile` and `time_window`): `risk_profile=*` returned only the first risk profile. Now each combination of values gives its own coverage, labelled with all its custom dimensions.
-- EDR parameter labels use the language tag `en` instead of `en:`, and the `reference` of a custom dimension describes the dimension instead of linking to an ECMWF ensemble paper.
 
 **Version 10.2.0 - 2026-12-07**
 
