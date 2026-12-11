@@ -88,9 +88,9 @@ int CDF::Variable::readData(CDFType readType, size_t *_start, size_t *_count, pt
     scaleType = a->type;
   }
 
-  try {
-    getAttributeThrows("add_offset")->getData(&addOffset, 1);
-  } catch (int e) {
+  CDF::Attribute *addOffsetAttribute = getAttr("add_offset");
+  if (addOffsetAttribute != nullptr) {
+    addOffsetAttribute->getData(&addOffset, 1);
   }
 
   bool reallyApplyScaleOffset = false;
