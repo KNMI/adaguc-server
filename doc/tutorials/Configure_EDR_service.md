@@ -254,6 +254,20 @@ invalid value.
 - **`resolution-z`** ([A.65](https://docs.ogc.org/is/19-086r9/19-086r9.html#req_edr_resolution-z-definition) and
   [A.66](https://docs.ogc.org/is/19-086r9/19-086r9.html#req_edr_resolution-z-response)): not supported. It has no effect on the response.
 
+## CoverageJSON of cube queries
+
+A cube query returns a `Coverage` with domain type `Grid`, or a `CoverageCollection` of them for more than one
+parameter or for a dimension like ensemble member.
+
+- **Names and units:** a range and its parameter have the name of the requested `parameter-name` and the unit of the
+  returned values. A layer with more than one variable, like wind components, gives a coverage for each variable,
+  named `<parameter>.<variable>`, as position queries do.
+- **Axes:** the `axisNames` of a range are `t`, `z`, `y`, `x`, whatever the order of the dimensions in the data. Each
+  of these axes has a reference system.
+- **Precision:** values and coordinates are written with the digits the data has: `-21.036102` for the 32 bit float
+  `-21.036102294921875`, and `3.8` for a 64 bit `3.8000000000000003` (12 significant digits; whole numbers as they
+  are). This makes the response about half as long.
+
 ## Cube queries on the native grid (`crs=native`)
 
 By default `/cube` resamples the data to a regular EPSG:4326 grid with nearest neighbour. The values are real values,

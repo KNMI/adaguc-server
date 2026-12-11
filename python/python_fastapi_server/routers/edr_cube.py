@@ -189,7 +189,7 @@ async def get_coll_inst_cube(
         if status != 0:
             continue
         with Dataset(f"{parameter_name}.nc", memory=wcs_response) as result_dataset:
-            coveragejson = netcdf_to_covjson(metadata[collection_name], result_dataset, translate_names, translate_dims)
+            coveragejson = netcdf_to_covjson(metadata[collection_name], result_dataset, translate_names, translate_dims, parameter_name)
         if coveragejson is not None:
             coveragejsons.extend(coveragejson)
 
