@@ -38,6 +38,9 @@ std::string _getDimensionValue(std::vector<NetCDFDim> &dimensions, int j) {
   if (j < 0 || size_t(j) >= dimensions.size()) return "NULL";
   if (isOGCTimeDim(dimensions[j])) {
     std::string value = dimensions[j].value;
+    // A dimension with "time" in its name can have values that are not a time, like 24 for time_window. A value shorter
+    // than a date is returned as it is: it has no position 10 to write the T to.
+    if (value.length() < 10) return value;
     // Format to YYYY-MM-DDTHH:MM:SSZ
     //           01234567890123456789
     if (value.length() < 20) {

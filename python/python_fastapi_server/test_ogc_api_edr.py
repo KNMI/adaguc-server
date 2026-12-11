@@ -48,6 +48,7 @@ def setup_test_data():
         "adaguc.tests.arcus_uwcw_manymodelruns.xml",
         "adaguc.tests.rotatedpole_edr.xml",
         "adaguc.tests.native_grid_orientation.xml",
+        "adaguc.tests.pascal_edr.xml",
     ):
         status, _, _ = AdagucTestTools().runADAGUCServer(
             args=[
@@ -106,6 +107,7 @@ def test_collections(client: TestClient):
         "adaguc.tests.native_grid_orientation.xasc_ydesc",
         "adaguc.tests.native_grid_orientation.xdesc_yasc",
         "adaguc.tests.native_grid_orientation.xdesc_ydesc",
+        "adaguc.tests.pascal_edr.risks",
         "adaguc.tests.rotatedpole_edr.rotatedpole",
         "adaguc_ewclocalclimateinfo_test",
         "adaguc_tests_solarterminator",
@@ -1792,3 +1794,27 @@ def test_queries_refuse_other_crs(client: TestClient, crs: str):
     assert resp.status_code == 400
     assert client.get(ROTATED_POLE_CUBE_URL + "&" + urlencode({"crs": crs})).status_code == 400
     assert client.get(TRAJECTORY_URL, params=TRAJECTORY_PARAMS | {"crs": crs}).status_code == 400
+
+
+
+@pytest.mark.parametrize(("query", "location"), [("position", {"coords": "POINT(4.3 51.3)"}), ("cube", {"bbox": "4.0,51.0,4.7,51.5"})])
+def test_several_custom_dims(client: TestClient, query: str, location: dict):
+    """Every combination of the values of several custom dimensions becomes its own coverage, labelled with all of them"""
+    response = client.get(
+        f"/edr/collections/adaguc.tests.pascal_edr.risks/instances/202512061200/{query}",
+        params=location
+        | {"datetime": "2025-12-06T14:00:00Z", "parameter-name": "pascal-risks-visibility", "risk_profile": "*", "time_window": "*", "radius": "0.1"},
+    )
+    assert response.status_code == 200, response.text
+    # The test file stores 10 * risk profile index + 2 * time window index + hour index (here 1) in every cell
+    found = {}
+    for coverage in response.json()["coverages"]:
+        domain = coverage["domain"]
+        assert domain["custom:radius"] == 0.1
+        found[(domain["custom:risk_profile"], domain["custom:time_window"])] = set(coverage["ranges"]["pascal-risks-visibility"]["values"])
+    assert found == {
+        ("Visibility lt 200 m.", 1): {1.0},
+        ("Visibility lt 200 m.", 24): {3.0},
+        ("Visibility lt 800 m.", 1): {11.0},
+        ("Visibility lt 800 m.", 24): {13.0},
+    }

@@ -3,6 +3,7 @@ Convert a netcdf dataset to coverage json
 """
 
 from __future__ import annotations
+import itertools
 import logging
 from datetime import timezone
 from typing import Any, List
@@ -226,9 +227,8 @@ def netcdf_to_covjson(
         # Get the names of the variable
         axisnames = []
         shape = []
-        custom_dim_values = []
-        custom_dim_name = None
-        custom_dim_axis = None
+        # Every custom dimension of the variable: (axis index, CoverageJSON name, values)
+        custom_axes: list[tuple[int, str, list]] = []
         for dim_index, dimname in enumerate(variable.dimensions):
             dimension_metadata = dimensions_by_cdf_name.get(dimname, {})
             is_spatial_or_time = dimname in ("x", "y", "time")
@@ -238,9 +238,7 @@ def netcdf_to_covjson(
             ncvar = netcdfdataset.variables[dimname]
             is_vertical = not is_spatial_or_time and dimension_metadata["type"] == "dimtype_vertical"
             if ncvar.size >= 1 and not is_spatial_or_time and not is_vertical:
-                custom_dim_name = netcdfdimname_to_covdimname.get(dimname, dimname)
-                custom_dim_axis = dim_index
-                custom_dim_values = ncvar[:].tolist()
+                custom_axes.append((dim_index, netcdfdimname_to_covdimname.get(dimname, dimname), ncvar[:].tolist()))
                 continue
 
             coverage_axis_name = "z" if is_vertical else netcdfdimname_to_covdimname.get(dimname, dimname)
@@ -254,7 +252,7 @@ def netcdf_to_covjson(
         unit = Unit(symbol=Symbol(value=unit_of_measurement, type=SYMBOL_TYPE_URL))
         parameter_name = getattr(variable, "long_name", getattr(variable, "standard_name", variablename))
 
-        if len(custom_dim_values) == 0:
+        if len(custom_axes) == 0:
             # Add the parameter
             layer = layer_metadata["layer"]
             if "label" in layer or "long_name" in variable.ncattrs():
@@ -290,16 +288,18 @@ def netcdf_to_covjson(
             )
 
         variable_values = variable[:]
-        selection: list[slice | int] = [slice(None)] * variable.ndim
-        for index, custom_dim_value in enumerate(custom_dim_values or [None]):
+        # One coverage for every combination of custom dimension values, for example every risk_profile and
+        # time_window. A custom dimension doesn't have to be the outermost dimension (for example, time, member, y, x).
+        for combination in itertools.product(*(range(len(axis_values)) for _, _, axis_values in custom_axes)):
             values = variable_values
             custom = {}
-            if custom_dim_axis is not None:
-                # A member doesn't have to be the outermost dimension (for example, time, member, y, x).
-                # Select the custom dim value before flattening the other axes.
-                selection[custom_dim_axis] = index
+            if custom_axes:
+                # Select the custom dim values before flattening the other axes.
+                selection: list[slice | int] = [slice(None)] * variable.ndim
+                for (axis, name, axis_values), index in zip(custom_axes, combination):
+                    selection[axis] = index
+                    custom[f"custom:{name}"] = axis_values[index]
                 values = variable_values[tuple(selection)]
-                custom = {f"custom:{custom_dim_name}": custom_dim_value}
 
             ranges[layer_name] = NdArrayFloat(axisNames=axisnames, shape=shape, values=coverage_values(values))
             domain = Domain(domainType=DomainType.grid, axes=axes, referencing=referencing, **custom)
