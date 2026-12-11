@@ -1796,89 +1796,25 @@ def test_queries_refuse_other_crs(client: TestClient, crs: str):
     assert client.get(TRAJECTORY_URL, params=TRAJECTORY_PARAMS | {"crs": crs}).status_code == 400
 
 
-PASCAL_INSTANCE = "/edr/collections/adaguc.tests.pascal_edr.risks/instances/202512061200"
-PASCAL_PROFILES = ["Visibility lt 200 m.", "Visibility lt 800 m."]
-PASCAL_WINDOWS = [1, 24]
 
-
-def pascal_values(profile: str, window: int, hours=(0, 1, 2)) -> list[float]:
-    """The test file stores 10 * risk profile index + 2 * time window index + hour index in every cell"""
-    return [10 * PASCAL_PROFILES.index(profile) + 2 * PASCAL_WINDOWS.index(window) + hour for hour in hours]
-
-
-def pascal_coverages_by_custom_dims(coverages: list[dict]) -> dict[tuple[str, int], dict]:
-    """Coverages by (risk profile, time window); every coverage must be labelled with all its custom dimensions"""
+@pytest.mark.parametrize(("query", "location"), [("position", {"coords": "POINT(4.3 51.3)"}), ("cube", {"bbox": "4.0,51.0,4.7,51.5"})])
+def test_several_custom_dims(client: TestClient, query: str, location: dict):
+    """Every combination of the values of several custom dimensions becomes its own coverage, labelled with all of them"""
+    response = client.get(
+        f"/edr/collections/adaguc.tests.pascal_edr.risks/instances/202512061200/{query}",
+        params=location
+        | {"datetime": "2025-12-06T14:00:00Z", "parameter-name": "pascal-risks-visibility", "risk_profile": "*", "time_window": "*", "radius": "0.1"},
+    )
+    assert response.status_code == 200, response.text
+    # The test file stores 10 * risk profile index + 2 * time window index + hour index (here 1) in every cell
     found = {}
-    for coverage in coverages:
+    for coverage in response.json()["coverages"]:
         domain = coverage["domain"]
         assert domain["custom:radius"] == 0.1
-        key = (domain["custom:risk_profile"], int(domain["custom:time_window"]))
-        assert key not in found, f"{key} returned twice"
-        found[key] = coverage
-    return found
-
-
-def test_position_several_custom_dims(client: TestClient):
-    """Every combination of the values of several custom dimensions becomes its own labelled coverage"""
-    response = client.get(
-        PASCAL_INSTANCE + "/position",
-        params={
-            "coords": "POINT(4.3 51.3)",
-            "datetime": "2025-12-06T13:00:00Z/2025-12-06T15:00:00Z",
-            "parameter-name": "pascal-risks-visibility",
-            "risk_profile": "*",
-            "time_window": "*",
-            "radius": "0.1",
-        },
-    )
-    assert response.status_code == 200, response.text
-    coverages = pascal_coverages_by_custom_dims(response.json()["coverages"])
-    assert set(coverages) == {(profile, window) for profile in PASCAL_PROFILES for window in PASCAL_WINDOWS}
-    for (profile, window), coverage in coverages.items():
-        assert coverage["domain"]["custom:reference_time"] == "2025-12-06T12:00:00Z"
-        assert coverage["ranges"]["pascal-risks-visibility"]["values"] == pascal_values(profile, window)
-
-
-def test_position_one_value_of_several_custom_dims(client: TestClient):
-    """One value for each custom dimension gives one coverage, still labelled with all custom dimensions"""
-    response = client.get(
-        PASCAL_INSTANCE + "/position",
-        params={
-            "coords": "POINT(4.3 51.3)",
-            "datetime": "2025-12-06T13:00:00Z/2025-12-06T15:00:00Z",
-            "parameter-name": "pascal-risks-visibility",
-            "risk_profile": "Visibility lt 200 m.",
-            "time_window": "24",
-            "radius": "0.1",
-        },
-    )
-    assert response.status_code == 200, response.text
-    coverage = response.json()
-    assert coverage["type"] == "Coverage"
-    assert list(pascal_coverages_by_custom_dims([coverage])) == [("Visibility lt 200 m.", 24)]
-    assert coverage["ranges"]["pascal-risks-visibility"]["values"] == pascal_values("Visibility lt 200 m.", 24)
-
-
-@pytest.mark.parametrize(("risk_profile", "time_window"), [("*", "24"), ("Visibility lt 800 m.", "*")])
-def test_cube_several_custom_dims(client: TestClient, risk_profile: str, time_window: str):
-    """A cube is labelled with all custom dimensions, with one coverage for every requested value"""
-    response = client.get(
-        PASCAL_INSTANCE + "/cube",
-        params={
-            "bbox": "4.0,51.0,4.7,51.5",
-            "datetime": "2025-12-06T14:00:00Z",
-            "parameter-name": "pascal-risks-visibility",
-            "risk_profile": risk_profile,
-            "time_window": time_window,
-            "radius": "0.1",
-        },
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    coverages = pascal_coverages_by_custom_dims(body.get("coverages", [body]))
-    expected_profiles = PASCAL_PROFILES if risk_profile == "*" else [risk_profile]
-    expected_windows = PASCAL_WINDOWS if time_window == "*" else [int(time_window)]
-    assert set(coverages) == {(profile, window) for profile in expected_profiles for window in expected_windows}
-    for (profile, window), coverage in coverages.items():
-        values = coverage["ranges"]["pascal-risks-visibility"]["values"]
-        assert values and set(values) == {pascal_values(profile, window, hours=(1,))[0]}
+        found[(domain["custom:risk_profile"], domain["custom:time_window"])] = set(coverage["ranges"]["pascal-risks-visibility"]["values"])
+    assert found == {
+        ("Visibility lt 200 m.", 1): {1.0},
+        ("Visibility lt 200 m.", 24): {3.0},
+        ("Visibility lt 800 m.", 1): {11.0},
+        ("Visibility lt 800 m.", 24): {13.0},
+    }

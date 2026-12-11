@@ -130,16 +130,26 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
         if vertical_steps:
             vertical_steps = [numeric_vertical_coordinate(level) for level in vertical_steps]
 
-        # A layer can have several custom dimensions, each with one or more requested values (for example
-        # risk_profile=*&time_window=1). Every combination of their values becomes its own coverage.
-        custom_dims = [name for name in dims if name in custom_names]
-        custom_combinations = [dict(zip(custom_dims, combination)) for combination in itertools.product(*(dims[name] for name in custom_dims))]
+        # Every combination of the values of the custom dimensions (like risk_profile and time_window) becomes its own
+        # coverage, in the nesting order of the GetPointValue response.
+        custom_dim_names = [name for name in dims if name in custom_names]
+        custom_combinations = list(itertools.product(*(try_numeric(dims[name]) for name in custom_dim_names))) if custom_dim_names else []
 
-        reference_time_value = None
-        if reference_time_name and dims.get(reference_time_name):
-            reference_time_value = dims[reference_time_name][0]
+        if reference_time_name:
+            reference_time_value = dims.get(reference_time_name)[0]
+
+        values = []
+        for coordinates in itertools.product(*dims.values()):
+            value = multi_get(dat["data"], coordinates)
+            if not value:
+                continue
+            try:
+                values.append(float(value))
+            except ValueError:
+                values.append(None if value == "nodata" else value)
 
         parameters: dict[str, CovJsonParameter] = {}
+        ranges = {}
         param_metadata = get_param_metadata(layer_metadata, dataset_name)
         param_id = layer_name
         if entries_per_layer[layer_name] > 1:
@@ -166,6 +176,8 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
             axis_names = ["z", "t"]
             shape = [len(vertical_steps), len(time_steps)]
 
+        ranges[param_id] = {"dataType": "float", "axisNames": axis_names, "shape": shape, "values": values}
+
         axes = point_coordinate_axes(lon, lat, vertical_steps, time_steps)
         domain_type = "Point"
         separate_timesteps = False
@@ -179,48 +191,47 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
 
         referencing = point_coverage_referencing(bool(vertical_steps))
 
-        for selected in custom_combinations:
-            # The values for this combination of custom dimension values, in the order of the other dimensions.
-            values = []
-            dim_values = [[selected[name]] if name in selected else dim_values for name, dim_values in dims.items()]
-            for coordinates in itertools.product(*dim_values):
-                value = multi_get(dat["data"], coordinates)
-                if not value:
-                    continue
-                try:
-                    values.append(float(value))
-                except ValueError:
-                    values.append(None if value == "nodata" else value)
-            ranges = {param_id: {"dataType": "float", "axisNames": axis_names, "shape": shape, "values": values}}
+        if separate_timesteps:
+            for index, time_step in enumerate(time_steps):
+                time_step_axes = point_coordinate_axes(lon, lat, vertical_steps, [time_step])
+                time_step_domain = Domain(
+                    domainType=domain_type,
+                    axes=time_step_axes,
+                    referencing=referencing,
+                )
+                step_ranges = {
+                    param_id: {
+                        **ranges[param_id],
+                        "values": ranges[param_id]["values"][index :: len(time_steps)],
+                        "shape": [len(vertical_steps), 1],
+                    }
+                }
 
+                covjson = Coverage(
+                    id=f"coverage_{(len(covjson_list)+1)}-{time_step}",
+                    domain=time_step_domain,
+                    ranges=step_ranges,
+                    parameters=parameters,
+                )
+                covjson_list.append(covjson)
+            continue
+
+        step_len = math.prod(shape)
+        for index, custom_dim_values in enumerate(custom_combinations or [None]):
             custom = {}
-            if selected:
-                custom = {f"custom:{name}": try_numeric([value])[0] for name, value in selected.items()}
+            step_ranges = ranges
+            if custom_combinations:
+                custom = {f"custom:{name}": value for name, value in zip(custom_dim_names, custom_dim_values)}
                 if reference_time_name is not None:
                     custom[f"custom:{reference_time_name}"] = reference_time_value
-
-            if separate_timesteps:
-                for index, time_step in enumerate(time_steps):
-                    time_step_axes = point_coordinate_axes(lon, lat, vertical_steps, [time_step])
-                    time_step_domain = Domain(domainType=domain_type, axes=time_step_axes, referencing=referencing, **custom)
-                    step_ranges = {
-                        param_id: {
-                            **ranges[param_id],
-                            "values": values[index :: len(time_steps)],
-                            "shape": [len(vertical_steps), 1],
-                        }
+                step_ranges = {
+                    param_id: {
+                        **ranges[param_id],
+                        "values": values[index * step_len : (index + 1) * step_len],
                     }
-                    covjson = Coverage(
-                        id=f"coverage_{(len(covjson_list)+1)}-{time_step}",
-                        domain=time_step_domain,
-                        ranges=step_ranges,
-                        parameters=parameters,
-                    )
-                    covjson_list.append(covjson)
-                continue
-
+                }
             domain = Domain(domainType=domain_type, axes=axes, referencing=referencing, **custom)
-            covjson_list.append(Coverage(id=f"coverage_{len(covjson_list) + 1}", domain=domain, ranges=ranges, parameters=parameters))
+            covjson_list.append(Coverage(id=f"coverage_{len(covjson_list) + 1}", domain=domain, ranges=step_ranges, parameters=parameters))
 
     if len(covjson_list) == 1:
         return covjson_list[0]
@@ -244,23 +255,13 @@ def multi_get(dict_obj, attrs, default=None):
 
 def makedims(dims, data):
     """
-    Returns the values of each dimension of a nested GetPointValue response, in the nesting order of dims.
-    The values are read from the first entry on each level: every entry on a level has the same keys.
+    Makedims
     """
-    if isinstance(dims, str) and dims == "time":
-        return {"time": list(data.keys())}
-
-    if len(data) == 0:
-        return []
     dimlist = {}
-    node = data
-    for dim in dims:
-        if not isinstance(node, dict) or len(node) == 0:
-            break
-        keys = list(node.keys())
-        dimlist[dim] = keys
-        node = node[keys[0]]
-    return dimlist
+    if isinstance(dims, str) and dims == "time":
+        times = list(data.keys())
+        dimlist["time"] = times
+        return dimlist
 
     data1 = list(data.keys())
     if len(data1) == 0:
