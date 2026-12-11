@@ -5,14 +5,16 @@ Convert a netcdf dataset to coverage json
 from __future__ import annotations
 import logging
 from datetime import timezone
-from typing import Any, List
+from typing import Any, List, NamedTuple
 from functools import lru_cache
 
 import netCDF4
 import numpy as np
+import orjson
 from numpy.typing import ArrayLike
 from numpy import ma
 from covjson_pydantic.coverage import Coverage
+from covjson_pydantic.coverage import CoverageCollection
 from covjson_pydantic.domain import Domain
 from covjson_pydantic.domain import DomainType
 from covjson_pydantic.domain import ValuesAxis
@@ -163,23 +165,24 @@ def netcdf_coverage_referencing(dataset: netCDF4.Dataset) -> list[ReferenceSyste
     ]
 
 
-def coverage_values(values: ArrayLike) -> list[float | None]:
-    """Flatten in C order, replacing masked or non-finite values with None."""
+def coverage_values(values: ArrayLike) -> np.ndarray:
+    """
+    Flatten in C order, for orjson to write from the array, without making a Python number of each value. It writes NaN
+    as null, so masked values are NaN, and a 32 bit float with the fewest digits that give the same float, like 3.8.
+    """
     flat = ma.asarray(values).ravel(order="C")
+    if flat.dtype.kind != "f" or flat.dtype.itemsize != 4:
+        flat = flat.astype(np.float64)
+    # orjson needs a contiguous array in the byte order of this computer
+    return np.ascontiguousarray(flat.filled(np.nan), dtype=flat.dtype.newbyteorder("="))
 
-    # Find invalid/masked values
-    missing = ~np.isfinite(flat.data) | ma.getmask(flat)
-    missing_count = np.count_nonzero(missing)
 
-    # All values are valid, shortcut to immediately return data
-    if missing_count == 0:
-        return flat.data.tolist()
+class CubeCoverage(NamedTuple):
+    """A coverage with one range, and next to it the values of that range as an array (see coverage_values)"""
 
-    # All invalid/missing values, shortcut to return all None.
-    if missing_count == flat.size:
-        return [None] * flat.size
-
-    return ma.array(flat.data, mask=missing, copy=False).tolist()
+    coverage: Coverage
+    range_name: str
+    values: np.ndarray
 
 
 def netcdf_to_covjson(
@@ -187,13 +190,13 @@ def netcdf_to_covjson(
     netcdfdataset: netCDF4.Dataset,
     translate_names: dict[str, str],
     translate_dims: dict[str, str],
-) -> list[Coverage]:
+) -> list[CubeCoverage]:
     """Converts a netcdf dataset to a CoverageJson object
 
     2022-10-06: Currently this function only handles one variable in the netCDF
 
     Returns:
-        list[Coverage]: CoverageJSON objects for the variables and custom-dimension values
+        list[CubeCoverage]: CoverageJSON objects for the variables and custom-dimension values
     """
 
     axes: dict[str, ValuesAxis[AwareDatetime] | ValuesAxis[str] | ValuesAxis[float]] = {}
@@ -301,8 +304,32 @@ def netcdf_to_covjson(
                 values = variable_values[tuple(selection)]
                 custom = {f"custom:{custom_dim_name}": custom_dim_value}
 
-            ranges[layer_name] = NdArrayFloat(axisNames=axisnames, shape=shape, values=coverage_values(values))
+            array = coverage_values(values)
+            if array.size != np.prod(shape):
+                raise ValueError(f"A range of {array.size} values does not have the shape {shape}")
+            # The range and the coverage are made without validation, which needs the values: they are next to the coverage
+            ranges[layer_name] = NdArrayFloat.model_construct(axisNames=axisnames, shape=shape, values=[])
             domain = Domain(domainType=DomainType.grid, axes=axes, referencing=referencing, **custom)
-            coverages.append(Coverage(domain=domain, ranges=ranges, parameters=parameters))
+            coverage = Coverage.model_construct(domain=domain, ranges=dict(ranges), parameters=dict(parameters))
+            coverages.append(CubeCoverage(coverage, layer_name, array))
 
     return coverages
+
+
+def cube_coverages_json(cube_coverages: list[CubeCoverage]) -> bytes:
+    """The CoverageJSON text of one coverage, or of a CoverageCollection of more: orjson writes the values from their arrays"""
+    if len(cube_coverages) == 1:
+        document = cube_coverages[0].coverage.model_dump(mode="json", exclude_none=True, by_alias=True)
+        coverage_documents = [document]
+    else:
+        parameters: dict[str, Parameter] = {}
+        for cube_coverage in cube_coverages:
+            parameters = parameters | cube_coverage.coverage.parameters
+        collection = CoverageCollection.model_construct(
+            coverages=[cube_coverage.coverage for cube_coverage in cube_coverages], parameters=parameters
+        )
+        document = collection.model_dump(mode="json", exclude_none=True, by_alias=True)
+        coverage_documents = document["coverages"]
+    for coverage_document, cube_coverage in zip(coverage_documents, cube_coverages):
+        coverage_document["ranges"][cube_coverage.range_name]["values"] = cube_coverage.values
+    return orjson.dumps(document, option=orjson.OPT_SERIALIZE_NUMPY)

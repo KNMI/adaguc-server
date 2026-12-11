@@ -19,7 +19,7 @@ from netCDF4 import Dataset
 
 from .utils.edr_exception import exc_failed_call
 
-from .covjsonresponse import CovJSONResponse, create_coveragejson_response
+from .covjsonresponse import CovJSONResponse
 from .utils.edr_utils import (
     get_custom,
     get_dataset_from_collection,
@@ -33,7 +33,7 @@ from .utils.edr_utils import (
 )
 
 
-from .netcdf_to_covjson import netcdf_to_covjson
+from .netcdf_to_covjson import cube_coverages_json, netcdf_to_covjson
 from .utils.native_grid import MAX_POSITIONS, NATIVE_CRS, check_crs, get_native_grid_query
 from .utils.ogcapi_tools import call_adaguc
 
@@ -153,7 +153,6 @@ async def get_coll_inst_cube(
     translate_dims = get_translate_dims(metadata[collection_name])
 
     coveragejsons = []
-    parameters = {}
     datetime_arg = datetime_par
     if datetime_par is None:
         datetime_arg = "*"
@@ -193,15 +192,10 @@ async def get_coll_inst_cube(
             coveragejson = netcdf_to_covjson(metadata[collection_name], result_dataset, translate_names, translate_dims)
         if coveragejson is not None:
             coveragejsons.extend(coveragejson)
-            for covjson in coveragejson:
-                parameters = parameters | covjson.parameters
 
     if len(coveragejsons) == 0:
         raise exc_failed_call(f"cube call failed for parameters {','.join(parameter_names)} [{status}]")
-    if len(coveragejsons) == 1:
-        return create_coveragejson_response(coveragejsons[0], response=response)
-
-    return create_coveragejson_response(CoverageCollection(coverages=coveragejsons, parameters=parameters), response=response)
+    return CovJSONResponse(cube_coverages_json(coveragejsons), headers=response.headers)
 
 
 def get_cellsize_query(bbox: str, resolution_x: float, resolution_y: float) -> dict:
