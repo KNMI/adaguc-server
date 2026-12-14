@@ -1,0 +1,55 @@
+{
+  "shape": [
+    4
+  ],
+  "data_type": "int16",
+  "chunk_grid": {
+    "name": "regular",
+    "configuration": {
+      "chunk_shape": [
+        4
+      ]
+    }
+  },
+  "chunk_key_encoding": {
+    "name": "v2",
+    "configuration": {
+      "separator": "."
+    }
+  },
+  "fill_value": 0,
+  "codecs": [
+    {
+      "name": "transpose",
+      "configuration": {
+        "order": [
+          0
+        ]
+      }
+    },
+    {
+      "name": "bytes",
+      "configuration": {
+        "endian": "big"
+      }
+    },
+    {
+      "name": "gzip",
+      "configuration": {
+        "level": 5
+      }
+    },
+    {
+      "name": "crc32c"
+    }
+  ],
+  "attributes": {
+    "units": "hPa"
+  },
+  "dimension_names": [
+    "level"
+  ],
+  "zarr_format": 3,
+  "node_type": "array",
+  "storage_transformers": []
+}

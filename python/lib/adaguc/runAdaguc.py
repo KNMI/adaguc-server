@@ -75,9 +75,15 @@ class runAdaguc:
         adagucenv["ADAGUC_ENABLELOGBUFFER"] = os.getenv("ADAGUC_ENABLELOGBUFFER", "TRUE")
         adagucenv["ADAGUC_TRACE_TIMINGS"] = os.getenv("ADAGUC_TRACE_TIMINGS", "FALSE")
         adagucenv["ADAGUC_STYLESHEET_ENABLE"] = os.getenv("ADAGUC_STYLESHEET_ENABLE", "FALSE")
+        # Optional settings of the Zarr reader; without them adagucserver uses its defaults
+        for name in ("ADAGUC_ZARR_MAX_CONNECTIONS", "ADAGUC_ZARR_THREADS"):
+            if os.getenv(name):
+                adagucenv[name] = os.getenv(name)
         ld_library_path = os.getenv("LD_LIBRARY_PATH")
         if ld_library_path:
             adagucenv["LD_LIBRARY_PATH"] = ld_library_path
+        # S3 credentials and region for Zarr stores on S3, like https://<host>/<bucket>/<store>.zarr#mode=zarr,s3
+        adagucenv.update({k: v for k, v in os.environ.items() if k.startswith("AWS_")})
 
         return adagucenv
 

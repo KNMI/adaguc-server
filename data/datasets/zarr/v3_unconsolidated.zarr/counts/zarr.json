@@ -1,0 +1,60 @@
+{
+  "shape": [
+    30,
+    40
+  ],
+  "data_type": "int32",
+  "chunk_grid": {
+    "name": "regular",
+    "configuration": {
+      "chunk_shape": [
+        20,
+        17
+      ]
+    }
+  },
+  "chunk_key_encoding": {
+    "name": "v2",
+    "configuration": {
+      "separator": "."
+    }
+  },
+  "fill_value": 0,
+  "codecs": [
+    {
+      "name": "transpose",
+      "configuration": {
+        "order": [
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "name": "bytes",
+      "configuration": {
+        "endian": "big"
+      }
+    },
+    {
+      "name": "gzip",
+      "configuration": {
+        "level": 5
+      }
+    },
+    {
+      "name": "crc32c"
+    }
+  ],
+  "attributes": {
+    "long_name": "counts",
+    "big_number": 5000000000
+  },
+  "dimension_names": [
+    "lat",
+    "lon"
+  ],
+  "zarr_format": 3,
+  "node_type": "array",
+  "storage_transformers": []
+}

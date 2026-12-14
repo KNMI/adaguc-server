@@ -34,6 +34,8 @@ RUN apt-get -q -y update \
     libproj-dev \
     libtiff-dev \
     libgeotiff-dev \
+    libzstd-dev \
+    libblosc-dev \
     && apt-get autoremove -y \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
@@ -92,6 +94,8 @@ RUN apt-get -q -y update \
     libcurl4-openssl-dev \
     libproj-dev \
     libudunits2-0 \
+    libzstd1 \
+    libblosc1 \
     time \
     supervisor \
     pgbouncer \

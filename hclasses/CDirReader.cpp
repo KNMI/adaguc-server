@@ -27,6 +27,7 @@
 #include "CDebugger.h"
 
 #include <algorithm> /* For std::sort */
+#include <cctype>
 #include <dirent.h>
 #include <map>
 #include <regex>
@@ -146,7 +147,12 @@ int CDirReader::_ReadDir(const char *directory, const char *ext_filter, int recu
   while (ep) {
     std::string fullName = std::string(directory) + "/" + ep->d_name;
     bool isdir = isDir(fullName.c_str());
-    if (isdir == false) {
+    // A Zarr store is a directory, but it is read as one file: it is listed, not descended into
+    if (isdir && isZarrStoreName(ep->d_name)) {
+      if (ep->d_name[0] != '.' && CT::testRegEx(ep->d_name, ext_filter)) {
+        fileList.push_back(makeCleanPath(fullName));
+      }
+    } else if (isdir == false) {
       if (CT::testRegEx(ep->d_name, ext_filter)) {
         /* This is a file */
         fileList.push_back(makeCleanPath(fullName));
@@ -263,8 +269,23 @@ void CCachedDirReader::free() {
   dirReaderMap.clear();
 }
 
+bool isZarrStoreName(const std::string &name) { return CT::endsWith(CT::toLowerCase(name), ".zarr"); }
+
+bool isUrl(const std::string &location) {
+  const auto schemeEnd = location.find("://");
+  if (schemeEnd == std::string::npos || schemeEnd == 0) {
+    return false;
+  }
+  return std::all_of(location.begin(), location.begin() + schemeEnd, [](unsigned char c) { return std::isalnum(c) || c == '+' || c == '-' || c == '.'; });
+}
+
 std::string makeCleanPath(const std::string &input) {
-  const auto newString = CT::replace(CT::trim(CT::replace(CT::trim(input), "\n", "")), "//", "/");
+  const auto trimmed = CT::trim(CT::replace(CT::trim(input), "\n", ""));
+  // A URL is not a path on the file system: its double slashes and trailing slash are significant.
+  if (isUrl(trimmed)) {
+    return trimmed;
+  }
+  const auto newString = CT::replace(trimmed, "//", "/");
   if (CT::endsWith(newString, "/")) {
     return CT::substring(newString, 0, newString.length() - 1);
   }

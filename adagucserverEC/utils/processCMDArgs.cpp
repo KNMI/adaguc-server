@@ -153,7 +153,10 @@ int processCMDArgs(int argc, char **argv, char **) {
     return 1;
   } else if (((scanFlags & CDBFILESCANNER_UPDATEDB) == CDBFILESCANNER_UPDATEDB) && (configSet == 1)) { /* Update database */
 
-    if (!layerPathToScan.empty() && !CDirReader::isFile(layerPathToScan.c_str())) {
+    // A URL, like a Zarr store on S3, cannot be checked on the file system: opening it tells whether it exists.
+    // A Zarr store on disk is a directory.
+    bool isZarrStoreOnDisk = isZarrStoreName(makeCleanPath(layerPathToScan)) && CDirReader::isDir(layerPathToScan.c_str());
+    if (!layerPathToScan.empty() && !isUrl(layerPathToScan) && !isZarrStoreOnDisk && !CDirReader::isFile(layerPathToScan.c_str())) {
       CDBError("Provided file does not exist [%s].", layerPathToScan.c_str());
       return SCAN_EXITCODE_FILENOEXIST;
     }
