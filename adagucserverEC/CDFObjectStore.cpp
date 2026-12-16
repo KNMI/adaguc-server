@@ -45,6 +45,7 @@
 #include "CConvertLatLonGrid.h"
 #include "CConvertLatLonBnds.h"
 #include "CCDFCSVReader.h"
+#include "CCDFKerchunkIO.h"
 #include "CCDFReader.h"
 #include "CDataSource.h"
 #include "CTString.h"
@@ -104,6 +105,11 @@ CDFReader *CDFObjectStore::getCDFReader(CDataSource *dataSource, const char *fil
           CDBDebug("Creating CSV reader");
         }
         cdfReader = new CDFCSVReader();
+      } else if (dataSource->cfgLayer->DataReader[0].elementValue == ("KERCHUNK")) {
+        if (CDFOBJECTSTORE_DEBUG) {
+          CDBDebug("Creating kerchunk reader");
+        }
+        cdfReader = new CDFKerchunkReader();
       }
     } else {
       cdfReader = getCDFReader(fileName);
@@ -125,6 +131,14 @@ CDFReader *CDFObjectStore::getCDFReader(CDataSource *dataSource, const char *fil
  * @return The CDFReader
  */
 CDFReader *CDFObjectStore::getCDFReader(std::string fileName) {
+  // Kerchunk reference files, on disk or over HTTP(S) / S3: a name ending in .kerchunk.json or a location with #mode=kerchunk.
+  // Reference files with other names are read with <DataReader>KERCHUNK</DataReader> in the layer.
+  if (CDFKerchunkReader::isKerchunkLocation(fileName)) {
+    if (EXTRACT_HDF_NC_VERBOSE) {
+      CDBDebug("Creating kerchunk reader");
+    }
+    return new CDFKerchunkReader();
+  }
 
   fileName = CT::toLowerCase(fileName);
   if (!CT::startsWith(fileName, "http")) {

@@ -104,6 +104,8 @@ add_library(
     utils/CRequestUtils.cpp
     utils/serverutils.h
     utils/serverutils.cpp
+    utils/S3ObjectLister.h
+    utils/S3ObjectLister.cpp
     utils/projectionUtils.h
     utils/projectionUtils.cpp
     utils/writelogfile.h

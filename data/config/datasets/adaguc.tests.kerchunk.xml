@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Configuration>
+  <!--
+    The same NetCDF files read with the NetCDF library and through kerchunk references, see data/datasets/kerchunk.
+    The tests expect the same from every layer of a variable.
+  -->
+  <WMS>
+    <WMSFormat name="image/png" format="image/png32"/> <!-- For testing and image comparison -->
+  </WMS>
+
+  <Legend name="kerchunktest_legend" type="colorRange">
+    <palette index="0" red="20" green="40" blue="140"/>
+    <palette index="80" red="40" green="180" blue="200"/>
+    <palette index="160" red="250" green="230" blue="80"/>
+    <palette index="240" red="200" green="30" blue="30"/>
+  </Legend>
+
+  <Style name="kerchunktest_temperature">
+    <Legend fixedclasses="true" tickinterval="5">kerchunktest_legend</Legend>
+    <Min>270</Min>
+    <Max>300</Max>
+    <RenderMethod>nearest</RenderMethod>
+  </Style>
+
+  <Style name="kerchunktest_counts">
+    <Legend fixedclasses="true" tickinterval="5">kerchunktest_legend</Legend>
+    <Min>0</Min>
+    <Max>40</Max>
+    <RenderMethod>nearest</RenderMethod>
+  </Style>
+
+  <!-- Read with the NetCDF library -->
+  <Layer type="database">
+    <Name>temperature_netcdf</Name>
+    <Variable>temperature</Variable>
+    <FilePath filter="^kerchunktest_.*\.nc$">{ADAGUC_PATH}/data/datasets/kerchunk/netcdf/</FilePath>
+    <Styles>kerchunktest_temperature</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT6H" default="max">time</Dimension>
+  </Layer>
+  <Layer type="database">
+    <Name>counts_netcdf</Name>
+    <Variable>counts</Variable>
+    <FilePath filter="^kerchunktest_.*\.nc$">{ADAGUC_PATH}/data/datasets/kerchunk/netcdf/</FilePath>
+    <Styles>kerchunktest_counts</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT6H" default="max">time</Dimension>
+  </Layer>
+
+  <!-- Through references written by kerchunk. Files named .kerchunk.json are read as kerchunk references -->
+  <Layer type="database">
+    <Name>temperature_kerchunk</Name>
+    <Variable>temperature</Variable>
+    <FilePath filter="^.*\.kerchunk\.json$">{ADAGUC_PATH}/data/datasets/kerchunk/references_kerchunk/</FilePath>
+    <Styles>kerchunktest_temperature</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT6H" default="max">time</Dimension>
+  </Layer>
+  <Layer type="database">
+    <Name>counts_kerchunk</Name>
+    <Variable>counts</Variable>
+    <FilePath filter="^.*\.kerchunk\.json$">{ADAGUC_PATH}/data/datasets/kerchunk/references_kerchunk/</FilePath>
+    <Styles>kerchunktest_counts</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT6H" default="max">time</Dimension>
+  </Layer>
+
+  <!-- Through references written by VirtualiZarr. Reference files with another name need the DataReader -->
+  <Layer type="database">
+    <Name>temperature_virtualizarr</Name>
+    <Variable>temperature</Variable>
+    <FilePath filter="^.*\.json$">{ADAGUC_PATH}/data/datasets/kerchunk/references_virtualizarr/</FilePath>
+    <DataReader>KERCHUNK</DataReader>
+    <Styles>kerchunktest_temperature</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT6H" default="max">time</Dimension>
+  </Layer>
+  <Layer type="database">
+    <Name>counts_virtualizarr</Name>
+    <Variable>counts</Variable>
+    <FilePath filter="^.*\.json$">{ADAGUC_PATH}/data/datasets/kerchunk/references_virtualizarr/</FilePath>
+    <DataReader>KERCHUNK</DataReader>
+    <Styles>kerchunktest_counts</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT6H" default="max">time</Dimension>
+  </Layer>
+</Configuration>

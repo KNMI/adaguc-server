@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<Configuration>
+  <!--
+    The kerchunk test data of data/datasets/kerchunk over HTTP and as a S3 bucket. The tests serve that directory as a bucket
+    named bucket and set ADAGUCENV_KERCHUNK_TEST_URL to where it is served.
+  -->
+  <Environment name="ADAGUCENV_KERCHUNK_TEST_URL" default="http://127.0.0.1:9"/>
+
+  <WMS>
+    <WMSFormat name="image/png" format="image/png32"/> <!-- For testing and image comparison -->
+  </WMS>
+
+  <Legend name="kerchunktest_legend" type="colorRange">
+    <palette index="0" red="20" green="40" blue="140"/>
+    <palette index="80" red="40" green="180" blue="200"/>
+    <palette index="160" red="250" green="230" blue="80"/>
+    <palette index="240" red="200" green="30" blue="30"/>
+  </Legend>
+
+  <Style name="kerchunktest_temperature">
+    <Legend fixedclasses="true" tickinterval="5">kerchunktest_legend</Legend>
+    <Min>270</Min>
+    <Max>300</Max>
+    <RenderMethod>nearest</RenderMethod>
+  </Style>
+
+  <!-- One reference file over HTTP, with the NetCDF file it describes next to it -->
+  <Layer type="database">
+    <Name>temperature_http</Name>
+    <Variable>temperature</Variable>
+    <FilePath>{ADAGUCENV_KERCHUNK_TEST_URL}/bucket/references_kerchunk/kerchunktest_netcdf4.nc.kerchunk.json#mode=kerchunk</FilePath>
+    <Styles>kerchunktest_temperature</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT6H" default="max">time</Dimension>
+  </Layer>
+
+  <!-- All reference files below a prefix of a S3 bucket -->
+  <Layer type="database">
+    <Name>temperature_s3</Name>
+    <Variable>temperature</Variable>
+    <FilePath filter="^.*\.kerchunk\.json$">{ADAGUCENV_KERCHUNK_TEST_URL}/bucket/references_kerchunk/#mode=kerchunk,s3</FilePath>
+    <Styles>kerchunktest_temperature</Styles>
+    <Dimension name="time" units="ISO8601" interval="PT6H" default="max">time</Dimension>
+  </Layer>
+</Configuration>

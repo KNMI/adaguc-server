@@ -87,11 +87,17 @@ public:
   static void removeFileFromCachedList(std::string fileToRemove);
 };
 
-/* Removes the double //'s from the string and makes sure that the string does not end with a / */
+/* True for locations of the form scheme://..., like https://host/bucket/file.json#mode=kerchunk,s3 */
+bool isUrl(const std::string &location);
+
+/* Removes the double //'s from the string and makes sure that the string does not end with a /. URLs (scheme://...) are returned as they are. */
 std::string makeCleanPath(const std::string &_path);
 
 std::string getFileDateUnCached(const std::string &file);
 
 std::string getFileDate(const std::string &fileName);
+
+/* Sets what getFileDate gives for a file that is not on the file system, like an object in a S3 bucket: its modification date as YYYY-MM-DDThh:mm:ssZ */
+void setFileDate(const std::string &fileName, const std::string &fileDate);
 
 #endif

@@ -1,0 +1,108 @@
+{
+ "version": 1,
+ "refs": {
+  ".zgroup": "{\"zarr_format\":2}",
+  ".zattrs": "{\"title\":\"Test data for the kerchunk reader of adaguc-server, NetCDF4\",\"Conventions\":\"CF-1.8\"}",
+  "time/0": "base64:AAAAAAAAKEAAAAAAAAAyQAAAAAAAADhA",
+  "time/.zarray": "{\"shape\":[3],\"chunks\":[3],\"dtype\":\"<f8\",\"fill_value\":null,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"attributes\":{},\"zarr_format\":2}",
+  "time/.zattrs": "{\"units\":\"hours since 2024-06-01 00:00:00\",\"standard_name\":\"time\",\"calendar\":\"standard\",\"_FillValue\":NaN,\"_ARRAY_DIMENSIONS\":[\"time\"]}",
+  "lat/0": "base64:zczMzMxMSUBnZmZmZmZJQAAAAAAAgElAmpmZmZmZSUAzMzMzM7NJQM3MzMzMzElAZ2ZmZmbmSUAAAAAAAABKQJqZmZmZGUpAMzMzMzMzSkDNzMzMzExKQGdmZmZmZkpAAAAAAACASkCamZmZmZlKQDMzMzMzs0pAzczMzMzMSkBnZmZmZuZKQAAAAAAAAEtAmpmZmZkZS0A=",
+  "lat/.zarray": "{\"shape\":[19],\"chunks\":[19],\"dtype\":\"<f8\",\"fill_value\":null,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"attributes\":{},\"zarr_format\":2}",
+  "lat/.zattrs": "{\"units\":\"degrees_north\",\"standard_name\":\"latitude\",\"_FillValue\":NaN,\"_ARRAY_DIMENSIONS\":[\"lat\"]}",
+  "lon/0": "base64:AAAAAAAACECamZmZmZkJQDMzMzMzMwtAzczMzMzMDEBmZmZmZmYOQAAAAAAAABBAzczMzMzMEECamZmZmZkRQGZmZmZmZhJAMzMzMzMzE0AAAAAAAAAUQM3MzMzMzBRAmpmZmZmZFUBmZmZmZmYWQDQzMzMzMxdAAAAAAAAAGEDNzMzMzMwYQJqZmZmZmRlAZmZmZmZmGkA0MzMzMzMbQAAAAAAAABxAzczMzMzMHECamZmZmZkdQGdmZmZmZh5ANDMzMzMzH0A=",
+  "lon/.zarray": "{\"shape\":[25],\"chunks\":[25],\"dtype\":\"<f8\",\"fill_value\":null,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"attributes\":{},\"zarr_format\":2}",
+  "lon/.zattrs": "{\"units\":\"degrees_east\",\"standard_name\":\"longitude\",\"_FillValue\":NaN,\"_ARRAY_DIMENSIONS\":[\"lon\"]}",
+  "temperature/0.0.0": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   28289,
+   323
+  ],
+  "temperature/0.0.1": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   27962,
+   327
+  ],
+  "temperature/0.1.0": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   29261,
+   305
+  ],
+  "temperature/0.1.1": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   29566,
+   296
+  ],
+  "temperature/2.0.0": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   28954,
+   307
+  ],
+  "temperature/2.0.1": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   28612,
+   342
+  ],
+  "temperature/2.1.0": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   36282,
+   301
+  ],
+  "temperature/2.1.1": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   36583,
+   300
+  ],
+  "temperature/.zarray": "{\"shape\":[3,19,25],\"chunks\":[1,10,13],\"dtype\":\"<f4\",\"fill_value\":-9999.0,\"order\":\"C\",\"filters\":[{\"id\":\"shuffle\",\"elementsize\":4},{\"id\":\"zlib\",\"level\":4}],\"dimension_separator\":\".\",\"compressor\":null,\"attributes\":{},\"zarr_format\":2}",
+  "temperature/.zattrs": "{\"_FillValue\":\"AAAAAICHw8A=\",\"units\":\"K\",\"standard_name\":\"air_temperature\",\"long_name\":\"Temperature\",\"grid_mapping\":\"crs\",\"valid_range\":[200.0,330.0],\"_ARRAY_DIMENSIONS\":[\"time\",\"lat\",\"lon\"]}",
+  "counts/0.0.0": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   36883,
+   2850
+  ],
+  "counts/.zarray": "{\"shape\":[3,19,25],\"chunks\":[3,19,25],\"dtype\":\"<i2\",\"fill_value\":-1,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"attributes\":{},\"zarr_format\":2}",
+  "counts/.zattrs": "{\"_FillValue\":-1,\"units\":\"1\",\"long_name\":\"Number of observations\",\"grid_mapping\":\"crs\",\"valid_max\":100,\"_ARRAY_DIMENSIONS\":[\"time\",\"lat\",\"lon\"]}",
+  "crs/.zarray": "{\"shape\":[],\"chunks\":[],\"dtype\":\"<i4\",\"fill_value\":-2147483647,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"attributes\":{},\"zarr_format\":2}",
+  "crs/.zattrs": "{\"grid_mapping_name\":\"latitude_longitude\",\"semi_major_axis\":6378137.0,\"inverse_flattening\":298.257223563,\"proj4_params\":\"+proj=longlat +datum=WGS84 +no_defs\",\"_ARRAY_DIMENSIONS\":[]}",
+  "packed/0.0.0": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   39733,
+   1539
+  ],
+  "packed/1.0.0": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   41272,
+   826
+  ],
+  "packed/.zarray": "{\"shape\":[3,19,25],\"chunks\":[2,19,25],\"dtype\":\"<i2\",\"fill_value\":-32768,\"order\":\"C\",\"filters\":[{\"id\":\"zlib\",\"level\":1}],\"dimension_separator\":\".\",\"compressor\":null,\"attributes\":{},\"zarr_format\":2}",
+  "packed/.zattrs": "{\"_FillValue\":-32768,\"units\":\"K\",\"scale_factor\":0.01,\"add_offset\":273.15,\"grid_mapping\":\"crs\",\"_ARRAY_DIMENSIONS\":[\"time\",\"lat\",\"lon\"]}",
+  "quality/0.0": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   2441,
+   475
+  ],
+  "quality/.zarray": "{\"shape\":[19,25],\"chunks\":[19,25],\"dtype\":\"|u1\",\"fill_value\":255,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"attributes\":{},\"zarr_format\":2}",
+  "quality/.zattrs": "{\"flag_values\":[0,1,2],\"flag_meanings\":\"good suspect bad\",\"grid_mapping\":\"crs\",\"_ARRAY_DIMENSIONS\":[\"lat\",\"lon\"]}",
+  "checked/0.0": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   2916,
+   483
+  ],
+  "checked/1.0": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   3399,
+   458
+  ],
+  "checked/.zarray": "{\"shape\":[19,25],\"chunks\":[10,25],\"dtype\":\"<i4\",\"fill_value\":-2147483647,\"order\":\"C\",\"filters\":[{\"id\":\"fletcher32\"},{\"id\":\"shuffle\",\"elementsize\":4},{\"id\":\"zlib\",\"level\":6}],\"dimension_separator\":\".\",\"compressor\":null,\"attributes\":{},\"zarr_format\":2}",
+  "checked/.zattrs": "{\"_ARRAY_DIMENSIONS\":[\"lat\",\"lon\"]}",
+  "level/0": [
+   "../netcdf/kerchunktest_netcdf4.nc",
+   3857,
+   76
+  ],
+  "level/.zarray": "{\"shape\":[19],\"chunks\":[19],\"dtype\":\">i4\",\"fill_value\":-2147483647,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"attributes\":{},\"zarr_format\":2}",
+  "level/.zattrs": "{\"_ARRAY_DIMENSIONS\":[\"lat\"]}",
+  "station_name/0": "base64:AwAAAAcAAABEZSBCaWx0CgAAAFZsaXNzaW5nZW4FAAAARWVsZGU=",
+  "station_name/.zarray": "{\"shape\":[3],\"chunks\":[3],\"dtype\":\"|O\",\"fill_value\":\"\",\"order\":\"C\",\"filters\":[{\"id\":\"vlen-utf8\"}],\"dimension_separator\":\".\",\"compressor\":null,\"attributes\":{},\"zarr_format\":2}",
+  "station_name/.zattrs": "{\"_ARRAY_DIMENSIONS\":[\"station\"]}"
+ }
+}

@@ -75,9 +75,14 @@ class runAdaguc:
         adagucenv["ADAGUC_ENABLELOGBUFFER"] = os.getenv("ADAGUC_ENABLELOGBUFFER", "TRUE")
         adagucenv["ADAGUC_TRACE_TIMINGS"] = os.getenv("ADAGUC_TRACE_TIMINGS", "FALSE")
         adagucenv["ADAGUC_STYLESHEET_ENABLE"] = os.getenv("ADAGUC_STYLESHEET_ENABLE", "FALSE")
+        # Optional setting of the reader of kerchunk references; without it adagucserver uses its default
+        if os.getenv("ADAGUC_KERCHUNK_MAX_CONNECTIONS"):
+            adagucenv["ADAGUC_KERCHUNK_MAX_CONNECTIONS"] = os.getenv("ADAGUC_KERCHUNK_MAX_CONNECTIONS")
         ld_library_path = os.getenv("LD_LIBRARY_PATH")
         if ld_library_path:
             adagucenv["LD_LIBRARY_PATH"] = ld_library_path
+        # S3 credentials, region and endpoint for kerchunk references and the files they point to
+        adagucenv.update({k: v for k, v in os.environ.items() if k.startswith("AWS_")})
 
         return adagucenv
 

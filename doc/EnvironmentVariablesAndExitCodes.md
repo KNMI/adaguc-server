@@ -53,6 +53,7 @@ OpenDAP requests return 500 for every non-zero exit code. The OGC API and EDR en
 | `ADAGUC_ENABLELOGBUFFER`  | Controls logging behaviour:<br>`FALSE`: unbuffered logging with live output (may slow service).<br>`TRUE`: buffered logging.<br>`DISABLELOGGING`: disables logging completely. | `FALSE` |
 | `ADAGUC_FONT`             | Path to a default TrueType font (TTF) used for rendering text in generated imagery (e.g. `FreeSans.ttf`). | -|
 | `ADAGUC_FORK_ENABLE`      | Enables running adaguc-server in [fork mode](/doc/fork_server.md) when set to `TRUE`. | `FALSE` |
+| `ADAGUC_KERCHUNK_MAX_CONNECTIONS` | Maximum number of HTTP requests that the reader of [kerchunk references](info/kerchunk.md) does at the same time, per process, to fetch chunks of NetCDF files over HTTP(S) or S3. | `16` |
 | `ADAGUC_LOGFILE`          | File where log messages are written. | -|
 | `ADAGUC_MAX_COMMAND_TIMEOUT` | Maximum processing time in seconds for command-style invocations such as `--updatedb` and `--updatelayermetadata`. | `300` |
 | `ADAGUC_MAX_PROC_TIMEOUT` | Maximum allowed processing time (in seconds) for a single adaguc-server request. | `60` |
@@ -70,3 +71,6 @@ OpenDAP requests return 500 for every non-zero exit code. The OGC API and EDR en
 | `ADAGUC_TRUSTED_PROXIES`  | When EXTERNALADDRESS is unset, this is the list of trusted proxies from which adaguc-server will determine its external address (via the `X-Forwarded-` headers). The headers of other clients are ignored. | `127.0.0.1` (the Docker Compose setup sets `*`) |
 | `PGBOUNCER_DISABLE_SSL`   | Disables SSL when connecting through PgBouncer. | `true` |
 | `PGBOUNCER_ENABLE`        | Enables or disables PostgreSQL connection pooling through PgBouncer. | `true` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Credentials for reading from S3 through [kerchunk references](info/kerchunk.md). Without them requests are not signed, which works for public buckets. | -|
+| `AWS_REGION`, `AWS_DEFAULT_REGION` | Region that requests to S3 are signed for. | `us-east-1` |
+| `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL` | Endpoint for `s3://` locations, for S3 that is not at AWS. | `https://s3.<region>.amazonaws.com` |

@@ -153,7 +153,7 @@ int processCMDArgs(int argc, char **argv, char **) {
     return 1;
   } else if (((scanFlags & CDBFILESCANNER_UPDATEDB) == CDBFILESCANNER_UPDATEDB) && (configSet == 1)) { /* Update database */
 
-    if (!layerPathToScan.empty() && !CDirReader::isFile(layerPathToScan.c_str())) {
+    if (!layerPathToScan.empty() && !isUrl(layerPathToScan) && !CDirReader::isFile(layerPathToScan.c_str())) {
       CDBError("Provided file does not exist [%s].", layerPathToScan.c_str());
       return SCAN_EXITCODE_FILENOEXIST;
     }
@@ -228,8 +228,7 @@ int processCMDArgs(int argc, char **argv, char **) {
     std::string fileInfo = CGetFileInfo::getLayersForFile(file.c_str());
     if (inspireDatasetCSW.empty() == false) {
       inspireDatasetCSW = CT::encodeXml(inspireDatasetCSW);
-      std::string inspireDatasetCSWXML =
-          CT::printf("<!--header-->\n\n  <WMS>\n    <Inspire>\n      <DatasetCSW>%s</DatasetCSW>\n    </Inspire>\n  </WMS>", inspireDatasetCSW.c_str());
+      std::string inspireDatasetCSWXML = CT::printf("<!--header-->\n\n  <WMS>\n    <Inspire>\n      <DatasetCSW>%s</DatasetCSW>\n    </Inspire>\n  </WMS>", inspireDatasetCSW.c_str());
       CT::replaceSelf(fileInfo, "<!--header-->", inspireDatasetCSWXML);
     }
     if (datasetPath.empty() == false) {

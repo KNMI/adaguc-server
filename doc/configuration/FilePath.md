@@ -14,7 +14,8 @@ Back to [Configuration](./Configuration.md)
 -   retentiontype - Optional setting, default=`datatime`.The value `retentiontype="datatime"` configures cleaning based
     on the time or forecast_reference_time of files. This setting is used to create rolling archives of streaming datasets. The value `retentiontype="filedate"`
     configures cleaning based on the modification time of files. This setting enables a "temporary archive mode", where data is kept on the server for a certain period.\
--   `<value>` - Directory, file or OpenDAP url
+-   `<value>` - Directory, file or OpenDAP url. Also a kerchunk reference file, or a directory of these on disk or on S3,
+    to read NetCDF files on S3 with range requests: see [Kerchunk references](../info/kerchunk.md)
 
 The following configuration adds all files in the specified directory
 matching the regular expression ^KMDS*TEST_P1M_OBSL2*_.*\.nc$ to

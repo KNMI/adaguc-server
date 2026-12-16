@@ -1,0 +1,60 @@
+{
+ "version": 1,
+ "refs": {
+  "lat/0": [
+   "../netcdf/kerchunktest_classic.nc",
+   1436,
+   152
+  ],
+  "lon/0": [
+   "../netcdf/kerchunktest_classic.nc",
+   1588,
+   200
+  ],
+  "elevation/0.0": [
+   "../netcdf/kerchunktest_classic.nc",
+   1792,
+   1900
+  ],
+  "temperature/0.0.0": [
+   "../netcdf/kerchunktest_classic.nc",
+   3736,
+   1900
+  ],
+  "temperature/1.0.0": [
+   "../netcdf/kerchunktest_classic.nc",
+   6596,
+   1900
+  ],
+  "counts/0.0.0": [
+   "../netcdf/kerchunktest_classic.nc",
+   5636,
+   950
+  ],
+  "counts/1.0.0": [
+   "../netcdf/kerchunktest_classic.nc",
+   8496,
+   950
+  ],
+  ".zgroup": "{\"zarr_format\":2}",
+  ".zattrs": "{\"title\":\"Test data for the kerchunk reader of adaguc-server, NetCDF3\",\"Conventions\":\"CF-1.8\"}",
+  "lat/.zarray": "{\"shape\":[19],\"chunks\":[19],\"dtype\":\">f8\",\"fill_value\":null,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"zarr_format\":2}",
+  "lat/.zattrs": "{\"units\":\"degrees_north\",\"standard_name\":\"latitude\",\"_ARRAY_DIMENSIONS\":[\"lat\"]}",
+  "lon/.zarray": "{\"shape\":[25],\"chunks\":[25],\"dtype\":\">f8\",\"fill_value\":null,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"zarr_format\":2}",
+  "lon/.zattrs": "{\"units\":\"degrees_east\",\"standard_name\":\"longitude\",\"_ARRAY_DIMENSIONS\":[\"lon\"]}",
+  "elevation/.zarray": "{\"shape\":[19,25],\"chunks\":[19,25],\"dtype\":\">i4\",\"fill_value\":null,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"zarr_format\":2}",
+  "elevation/.zattrs": "{\"units\":\"m\",\"scale_factor\":0.5,\"grid_mapping\":\"crs\",\"_ARRAY_DIMENSIONS\":[\"lat\",\"lon\"]}",
+  "temperature/.zarray": "{\"shape\":[2,19,25],\"chunks\":[1,19,25],\"dtype\":\">f4\",\"fill_value\":-9999.0,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"zarr_format\":2}",
+  "temperature/.zattrs": "{\"units\":\"K\",\"standard_name\":\"air_temperature\",\"long_name\":\"Temperature\",\"grid_mapping\":\"crs\",\"valid_range\":\"[200. 330.]\",\"_ARRAY_DIMENSIONS\":[\"time\",\"lat\",\"lon\"]}",
+  "counts/.zarray": "{\"shape\":[2,19,25],\"chunks\":[1,19,25],\"dtype\":\">i2\",\"fill_value\":-1,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":null,\"zarr_format\":2}",
+  "counts/.zattrs": "{\"units\":\"1\",\"long_name\":\"Number of observations\",\"grid_mapping\":\"crs\",\"valid_max\":\"100\",\"_ARRAY_DIMENSIONS\":[\"time\",\"lat\",\"lon\"]}",
+  "crs/.zarray": "{\"shape\":[],\"chunks\":[],\"dtype\":\">i4\",\"fill_value\":null,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":{\"id\":\"blosc\",\"cname\":\"lz4\",\"clevel\":5,\"shuffle\":1,\"blocksize\":0},\"zarr_format\":2}",
+  "crs/.zattrs": "{\"grid_mapping_name\":\"latitude_longitude\",\"semi_major_axis\":\"6378137.0\",\"inverse_flattening\":\"298.257223563\",\"proj4_params\":\"+proj=longlat +datum=WGS84 +no_defs\",\"_ARRAY_DIMENSIONS\":[]}",
+  "station_name/.zarray": "{\"shape\":[3,12],\"chunks\":[3,12],\"dtype\":\"|S1\",\"fill_value\":null,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":{\"id\":\"blosc\",\"cname\":\"lz4\",\"clevel\":5,\"shuffle\":1,\"blocksize\":0},\"zarr_format\":2}",
+  "station_name/.zattrs": "{\"_ARRAY_DIMENSIONS\":[\"station\",\"station_name_length\"]}",
+  "station_name/0.0": "\u0002\u00013\u0001$\u0000\u0000\u0000$\u0000\u0000\u00004\u0000\u0000\u0000De Bilt\u0000\u0000\u0000\u0000\u0000Vlissingen\u0000\u0000Eelde\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+  "time/.zarray": "{\"shape\":[2],\"chunks\":[2],\"dtype\":\">f8\",\"fill_value\":null,\"order\":\"C\",\"filters\":null,\"dimension_separator\":\".\",\"compressor\":{\"id\":\"blosc\",\"cname\":\"lz4\",\"clevel\":5,\"shuffle\":1,\"blocksize\":0},\"zarr_format\":2}",
+  "time/.zattrs": "{\"units\":\"hours since 2024-06-01 00:00:00\",\"standard_name\":\"time\",\"calendar\":\"standard\",\"_ARRAY_DIMENSIONS\":[\"time\"]}",
+  "time/0": "\u0002\u00013\b\u0010\u0000\u0000\u0000\u0010\u0000\u0000\u0000 \u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000@\u0018\u0000\u0000\u0000\u0000\u0000\u0000"
+ }
+}

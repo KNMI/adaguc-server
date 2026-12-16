@@ -4,9 +4,10 @@ DataReader (useendtime, mode) <value>
 Back to [Configuration](./Configuration.md)
 
 Selects the reader for the files of a Layer. Without a DataReader the reader is chosen by the file extension: `.h5` files are
-read as KNMI HDF5, `.nc` files as NetCDF, `.geojson`/`.json` as GeoJSON, `.png` as PNG and `.csv` as CSV.
+read as KNMI HDF5, `.nc` files as NetCDF, `.geojson`/`.json` as GeoJSON, `.png` as PNG, `.csv` as CSV and `.kerchunk.json`
+files as [kerchunk references](../info/kerchunk.md).
 
--   `<value>` - The reader: `HDF5`, `GEOJSON`, `PNG` or `CSV`
+-   `<value>` - The reader: `HDF5`, `GEOJSON`, `PNG`, `CSV` or `KERCHUNK`
 -   useendtime - Optional, for `HDF5`. When `true`, the time of a KNMI HDF5 file is its end time
     (`overview:product_datetime_end`) instead of its start time (`overview:product_datetime_start`).
 -   mode - Optional, for `HDF5`. With `grid`, KNMI HDF5 lightning (LGT) files are read as grids instead of lightning events,

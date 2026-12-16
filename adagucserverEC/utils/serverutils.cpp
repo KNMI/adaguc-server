@@ -3,6 +3,7 @@
 #include "CRequest.h"
 #include "ConfigurationUtils.h"
 #include "CServerParams.h"
+#include "S3ObjectLister.h"
 #include <vector>
 
 bool checkIfFileMatchesLayer(std::string layerPathToScan, CServerConfig::XMLE_Layer *layer) {
@@ -14,6 +15,10 @@ bool checkIfFileMatchesLayer(std::string layerPathToScan, CServerConfig::XMLE_La
   if (layer->attr.type.empty() || layer->attr.type == ("database")) {
     if (layer->FilePath.size() > 0) {
       std::string filePath = makeCleanPath(layer->FilePath[0].elementValue.c_str());
+      // An object in a directory on S3
+      if (isS3ObjectDirectory(filePath)) {
+        return isS3ObjectInDirectory(layerPathToScan, filePath, layer->FilePath[0].attr.filter);
+      }
       // Directories need to end with a /
       std::string filePathWithTrailingSlash = filePath + "/";
       std::string filter = layer->FilePath[0].attr.filter;
