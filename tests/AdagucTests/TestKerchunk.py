@@ -52,7 +52,8 @@ def get_time_extent(capabilities: str, layer: str) -> str:
 class BucketHandler(BaseHTTPRequestHandler):
     """
     Serves the kerchunk test data as http://host:port/bucket/..., with range requests, and lists it like the ListObjectsV2 of S3.
-    Every request is kept in the server, so that the tests can tell what was read.
+    Every request is kept in the server, so that the tests can tell what was read: path, Range, Authorization and
+    X-Amz-Security-Token. http://host:port/credentials is a container credentials endpoint, like the one of ECS.
     """
 
     def log_message(self, *_):
@@ -61,7 +62,17 @@ class BucketHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlsplit(self.path)
         query = urllib.parse.parse_qs(url.query)
-        self.server.requests.append((urllib.parse.unquote(url.path), self.headers.get("Range"), self.headers.get("Authorization")))
+        self.server.requests.append(
+            (
+                urllib.parse.unquote(url.path),
+                self.headers.get("Range"),
+                self.headers.get("Authorization"),
+                self.headers.get("X-Amz-Security-Token"),
+            )
+        )
+        if url.path == "/credentials":
+            self.credentials()
+            return
         if url.path == "/bucket" and query.get("list-type") == ["2"]:
             self.list_objects(query.get("prefix", [""])[0])
             return
@@ -89,6 +100,26 @@ class BucketHandler(BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(content)
+
+    def credentials(self):
+        """Temporary credentials, as the container credentials endpoint gives them to a task with a role"""
+        if self.headers.get("Authorization") != self.server.credentials_token:
+            self.send_error(401)
+            return
+        body = json.dumps(
+            {
+                "RoleArn": "arn:aws:iam::123456789012:role/test",
+                "AccessKeyId": "ASIATESTKEY",
+                "SecretAccessKey": "testsecret",
+                "Token": "testsessiontoken",
+                "Expiration": "2099-01-01T00:00:00Z",
+            }
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def list_objects(self, prefix):
         keys = []
@@ -119,6 +150,7 @@ def bucket():
     server.requests = []
     server.supports_ranges = True
     server.last_modified = "2024-06-03T10:11:12.000Z"
+    server.credentials_token = "testauthorizationtoken"
     server.url = f"http://127.0.0.1:{server.server_address[1]}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -324,3 +356,45 @@ class TestKerchunk:
         run(env, f"{GETMAP}&LAYERS=temperature_http&TIME={TIMES_NETCDF4[0]}")
         assert len(bucket.requests) >= 2
         assert all(request[2] is None for request in bucket.requests)
+
+    def test_kerchunk_requests_to_s3_are_signed_with_container_credentials(self, bucket):
+        """Without credentials in the environment, the credentials of the container credentials endpoint are used, as on ECS"""
+        env = self.http_env(bucket)
+        del env["AWS_ACCESS_KEY_ID"]
+        del env["AWS_SECRET_ACCESS_KEY"]
+        # On ECS this is AWS_CONTAINER_CREDENTIALS_RELATIVE_URI on 169.254.170.2; the full URI takes the test server
+        env["AWS_CONTAINER_CREDENTIALS_FULL_URI"] = f"{bucket.url}/credentials"
+        env["AWS_CONTAINER_AUTHORIZATION_TOKEN"] = bucket.credentials_token
+        env["AWS_REGION"] = "eu-test-1"
+        bucket.requests.clear()
+        update_db(env, force_update=True)
+        credentials_requests = [request for request in bucket.requests if request[0] == "/credentials"]
+        assert len(credentials_requests) >= 1
+        # The authorization token is sent to the endpoint
+        assert all(request[2] == bucket.credentials_token for request in credentials_requests)
+        s3_requests = [request for request in bucket.requests if request[0] == "/bucket" or "kerchunktest_classic" in request[0]]
+        assert len(s3_requests) >= 2
+        # The credentials are fetched once per process, not for every request
+        assert len(credentials_requests) < len(s3_requests)
+        for request in s3_requests:
+            assert (
+                request[2] is not None
+                and request[2].startswith("AWS4-HMAC-SHA256 Credential=ASIATESTKEY/")
+                and "/eu-test-1/s3/aws4_request" in request[2]
+                and "x-amz-security-token" in request[2]
+            ), request
+            assert request[3] == "testsessiontoken", request
+
+    def test_kerchunk_without_container_credentials_is_not_signed(self, bucket):
+        """When the endpoint refuses, the requests are not signed: a public bucket can still be read"""
+        env = self.http_env(bucket)
+        del env["AWS_ACCESS_KEY_ID"]
+        del env["AWS_SECRET_ACCESS_KEY"]
+        env["AWS_CONTAINER_CREDENTIALS_FULL_URI"] = f"{bucket.url}/credentials"
+        env["AWS_CONTAINER_AUTHORIZATION_TOKEN"] = "wrongtoken"
+        bucket.requests.clear()
+        update_db(env, force_update=True)
+        assert any(request[0] == "/credentials" for request in bucket.requests)
+        s3_requests = [request for request in bucket.requests if request[0] == "/bucket" or "kerchunktest_classic" in request[0]]
+        assert len(s3_requests) >= 2
+        assert all(request[2] is None for request in s3_requests)

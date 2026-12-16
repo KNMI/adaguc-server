@@ -72,5 +72,6 @@ OpenDAP requests return 500 for every non-zero exit code. The OGC API and EDR en
 | `PGBOUNCER_DISABLE_SSL`   | Disables SSL when connecting through PgBouncer. | `true` |
 | `PGBOUNCER_ENABLE`        | Enables or disables PostgreSQL connection pooling through PgBouncer. | `true` |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Credentials for reading from S3 through [kerchunk references](info/kerchunk.md). Without them requests are not signed, which works for public buckets. | -|
+| `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`, `AWS_CONTAINER_CREDENTIALS_FULL_URI`, `AWS_CONTAINER_AUTHORIZATION_TOKEN`, `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` | Set by AWS in containers with a role (ECS task role, EKS Pod Identity). Without `AWS_ACCESS_KEY_ID` the credentials of this role are used for reading from S3 through [kerchunk references](info/kerchunk.md). | -|
 | `AWS_REGION`, `AWS_DEFAULT_REGION` | Region that requests to S3 are signed for. | `us-east-1` |
 | `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL` | Endpoint for `s3://` locations, for S3 that is not at AWS. | `https://s3.<region>.amazonaws.com` |

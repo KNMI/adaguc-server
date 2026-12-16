@@ -39,6 +39,7 @@
 #include "CDebugger.h"
 #include "CTString.h"
 #include "CTime.h"
+#include "kerchunk/AwsCredentials.h"
 #include "kerchunk/ByteRangeReader.h"
 #include "kerchunk/KerchunkCodecs.h"
 #include "kerchunk/KerchunkReferences.h"
@@ -527,6 +528,87 @@ static int testByteRanges(const std::string &directory) {
   return failed;
 }
 
+static int testAwsCredentials() {
+  int failed = 0;
+  Kerchunk::AwsCredentials credentials;
+  time_t expiration = 0;
+  std::string error;
+
+  // The response of the ECS credentials endpoint
+  const std::string response = R"({"RoleArn": "arn:aws:iam::123456789012:role/task", "AccessKeyId": "ASIAEXAMPLE", "SecretAccessKey": "secret",
+                                   "Token": "token", "Expiration": "2026-12-16T15:30:45Z"})";
+  KERCHUNK_EXPECT(Kerchunk::parseContainerCredentials(response, credentials, expiration, error), "container credentials are not read: %s", error.c_str());
+  KERCHUNK_EXPECT(credentials.accessKeyId == "ASIAEXAMPLE" && credentials.secretAccessKey == "secret" && credentials.sessionToken == "token", "container credentials are read wrong");
+  // 2026-12-16T15:30:45Z
+  KERCHUNK_EXPECT(expiration == 1797435045, "the expiration of container credentials is %ld, expected 1797435045", (long)expiration);
+  // With fractions of seconds, as EKS Pod Identity gives it
+  KERCHUNK_EXPECT(Kerchunk::parseContainerCredentials(R"({"AccessKeyId": "a", "SecretAccessKey": "b", "Token": "c", "Expiration": "2026-12-16T15:30:45.123Z"})", credentials, expiration, error) &&
+                      expiration == 1797435045,
+                  "an expiration with fractions of seconds is not read");
+  const std::vector<std::string> invalidResponses = {
+      "",
+      "not json",
+      "[]",
+      R"({"AccessKeyId": "a", "SecretAccessKey": "b", "Expiration": "2026-12-16T15:30:45Z"})",
+      R"({"AccessKeyId": "", "SecretAccessKey": "b", "Token": "c", "Expiration": "2026-12-16T15:30:45Z"})",
+      R"({"AccessKeyId": "a", "SecretAccessKey": "b", "Token": "c", "Expiration": 1797435045})",
+      R"({"AccessKeyId": "a", "SecretAccessKey": "b", "Token": "c", "Expiration": "tomorrow"})",
+  };
+  for (const auto &invalid: invalidResponses) {
+    KERCHUNK_EXPECT(!Kerchunk::parseContainerCredentials(invalid, credentials, expiration, error), "the response [%s] is read as container credentials", invalid.c_str());
+  }
+
+  const std::vector<std::pair<std::string, bool>> urls = {
+      {"https://credentials.example.org/role", true},
+      {"http://127.0.0.1:8080/credentials", true},
+      {"http://localhost/credentials", true},
+      {"http://[::1]:80/credentials", true},
+      {"http://169.254.170.2/v2/credentials/abc", true},
+      {"http://169.254.170.23/v1/credentials", true},
+      {"http://[fd00:ec2::23]/v1/credentials", true},
+      {"http://credentials.example.org/role", false},
+      {"http://169.254.170.2.example.org/v2/credentials", false},
+      {"http://user@127.0.0.1/credentials", false},
+      {"ftp://127.0.0.1/credentials", false},
+      {"file:///etc/passwd", false},
+  };
+  for (const auto &url: urls) {
+    KERCHUNK_EXPECT(Kerchunk::isAllowedContainerCredentialsUrl(url.first) == url.second, "[%s] should %sbe allowed for container credentials", url.first.c_str(), url.second ? "" : "not ");
+  }
+
+  // Credentials in the environment come first, and the endpoint is then not asked
+  const char *names[] = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI"};
+  std::vector<std::pair<std::string, const char *>> saved;
+  for (const char *name: names) {
+    if (getenv(name) != nullptr) saved.push_back({name, strdup(getenv(name))});
+    unsetenv(name);
+  }
+  KERCHUNK_EXPECT(!Kerchunk::getAwsCredentials().isSet(), "there are credentials without any in the environment");
+  setenv("AWS_ACCESS_KEY_ID", "key", 1);
+  setenv("AWS_SECRET_ACCESS_KEY", "secret", 1);
+  setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://127.0.0.1:1/credentials", 1);
+  credentials = Kerchunk::getAwsCredentials();
+  KERCHUNK_EXPECT(credentials.accessKeyId == "key" && credentials.secretAccessKey == "secret" && credentials.sessionToken.empty(), "the credentials in the environment are not used");
+  KERCHUNK_EXPECT(credentials.method == "env", "the credentials in the environment come from [%s], expected [env]", credentials.method.c_str());
+  // An endpoint over http on another host is not asked
+  unsetenv("AWS_ACCESS_KEY_ID");
+  unsetenv("AWS_SECRET_ACCESS_KEY");
+  setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://credentials.example.org/role", 1);
+  setErrorFunction(logNothing);
+  KERCHUNK_EXPECT(!Kerchunk::getAwsCredentials().isSet(), "credentials are fetched over http from another host");
+  setErrorFunction(_printErrorStream);
+  for (const char *name: names) unsetenv(name);
+  for (const auto &value: saved) {
+    setenv(value.first.c_str(), value.second, 1);
+    free((void *)value.second);
+  }
+
+  if (failed == 0) {
+    CDBDebug("[OK] kerchunk: AWS credentials");
+  }
+  return failed;
+}
+
 static bool writeFile(const std::string &path, const std::string &content) {
   FILE *file = fopen(path.c_str(), "wb");
   if (file == nullptr) return false;
@@ -631,6 +713,7 @@ int main(int argc, char **argv) {
   failed += testLocations();
   failed += testReferenceFiles();
   failed += testCodecs();
+  failed += testAwsCredentials();
 
   char temporary[] = "/tmp/testkerchunk_XXXXXX";
   if (mkdtemp(temporary) == nullptr) {

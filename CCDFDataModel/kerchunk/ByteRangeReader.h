@@ -38,8 +38,8 @@ namespace Kerchunk {
     std::string url;     // http://... or https://..., otherwise a path on disk
     uint64_t offset = 0; // The first byte
     uint64_t length = 0; // The number of bytes; 0 for everything from offset to the end
-    // Not empty: an object on S3. The request is signed for this region when the environment has AWS_ACCESS_KEY_ID and
-    // AWS_SECRET_ACCESS_KEY (and AWS_SESSION_TOKEN for temporary credentials). Without credentials it is not signed.
+    // Not empty: an object on S3. The request is signed for this region when there are credentials, see getAwsCredentials
+    // in AwsCredentials.h. Without credentials it is not signed.
     std::string s3Region;
   };
 

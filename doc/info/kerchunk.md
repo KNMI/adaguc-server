@@ -3,6 +3,8 @@ NetCDF files on S3 with kerchunk references
 
 Back to [FilePath](../configuration/FilePath.md)
 
+Step by step: [Serve NetCDF files on S3 with kerchunk references](../tutorials/Serve_NetCDF_files_on_S3_with_kerchunk_references.md)
+
 A [kerchunk](https://fsspec.github.io/kerchunk/) reference file is a small JSON file that describes a NetCDF file: the
 variables, their attributes, and for every chunk of data where it is in the NetCDF file (offset and length). With it
 adaguc-server reads NetCDF3 and NetCDF4 files that are on S3, on a web server or on disk, without the NetCDF library:
@@ -74,11 +76,24 @@ every reference file below it whose name matches the filter, like files in a dir
 -   Listing takes one request per 1000 objects below the prefix. Keeping the reference files under their own prefix,
     apart from the NetCDF files, halves that.
 
-Credentials and region are taken from the environment variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
-`AWS_SESSION_TOKEN` (optional), and `AWS_REGION` (or `AWS_DEFAULT_REGION`, default `us-east-1`); `aws.region=` in the
-fragment overrides the region, like `#mode=kerchunk,s3&aws.region=eu-west-1`. Without credentials the requests are not
-signed, which works for public buckets. Only requests to the S3 endpoint are signed: credentials are not sent to other
-hosts that a reference file names.
+Credentials are taken from the first of these that is there:
+
+-   `env`: the environment variables `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` (optional).
+-   `container-role`, specific to AWS: the container credentials endpoint, as AWS gives it to containers with a role.
+    On ECS (also Fargate) this is the task role, through `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`; on EKS with Pod
+    Identity through `AWS_CONTAINER_CREDENTIALS_FULL_URI` and `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`. AWS sets these
+    variables, so a task role with `s3:GetObject` (and `s3:ListBucket` for a directory) is all that is needed. These
+    credentials are temporary: each process keeps them, and fetches new ones from 15 minutes before they expire. When
+    the endpoint cannot be reached, the error is logged and the credentials it gave before are used until 10 minutes
+    before they expire; after that the requests are not signed.
+
+The order and the refresh times are those of botocore, the library that boto3 uses. The log says once per process
+which of the two gave the credentials: `Found S3 credentials via [env]` or `Found S3 credentials via [container-role]`.
+
+The region is taken from `AWS_REGION` (or `AWS_DEFAULT_REGION`, default `us-east-1`); `aws.region=` in the fragment
+overrides it, like `#mode=kerchunk,s3&aws.region=eu-west-1`. Without credentials the requests are not signed, which
+works for public buckets. Only requests to the S3 endpoint are signed: credentials are not sent to other hosts that a
+reference file names.
 
 Writing reference files
 -----------------------

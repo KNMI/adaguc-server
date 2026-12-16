@@ -27,6 +27,7 @@
 #include "CDebugger.h"
 #include "CDirReader.h"
 #include "CTString.h"
+#include "kerchunk/AwsCredentials.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -208,7 +209,7 @@ static std::string requestS3ObjectListPage(CURL *curl, const S3ObjectDirectory &
   return body;
 }
 
-/* A curl handle that signs its requests with the credentials in the environment, for the region of the location */
+/* A curl handle that signs its requests for the region of the location, when there are credentials (see getAwsCredentials) */
 struct S3ListCurl {
   CURL *curl = nullptr;
   curl_slist *headers = nullptr;
@@ -223,15 +224,14 @@ struct S3ListCurl {
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, S3_CONNECT_TIMEOUT_SECONDS);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, S3_REQUEST_TIMEOUT_SECONDS);
 
-    const std::string accessKey = getEnvironment("AWS_ACCESS_KEY_ID"), secretKey = getEnvironment("AWS_SECRET_ACCESS_KEY");
-    if (!accessKey.empty() && !secretKey.empty()) {
+    const Kerchunk::AwsCredentials credentials = Kerchunk::getAwsCredentials();
+    if (credentials.isSet()) {
       // libcurl copies these strings
       curl_easy_setopt(curl, CURLOPT_AWS_SIGV4, ("aws:amz:" + getS3Region(fragment) + ":s3").c_str());
-      curl_easy_setopt(curl, CURLOPT_USERPWD, (accessKey + ":" + secretKey).c_str());
+      curl_easy_setopt(curl, CURLOPT_USERPWD, (credentials.accessKeyId + ":" + credentials.secretAccessKey).c_str());
       // Temporary credentials are only accepted with their session token. libcurl does not copy the list of headers.
-      const std::string sessionToken = getEnvironment("AWS_SESSION_TOKEN");
-      if (!sessionToken.empty()) {
-        headers = curl_slist_append(headers, ("x-amz-security-token: " + sessionToken).c_str());
+      if (!credentials.sessionToken.empty()) {
+        headers = curl_slist_append(headers, ("x-amz-security-token: " + credentials.sessionToken).c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
       }
     }

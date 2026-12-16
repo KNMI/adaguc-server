@@ -24,6 +24,7 @@
  ******************************************************************************/
 
 #include "ByteRangeReader.h"
+#include "AwsCredentials.h"
 #include "CDebugger.h"
 #include "CTString.h"
 
@@ -194,35 +195,18 @@ namespace Kerchunk {
            result == CURLE_OPERATION_TIMEDOUT || result == CURLE_SSL_CONNECT_ERROR || result == CURLE_HTTP2 || result == CURLE_HTTP2_STREAM;
   }
 
-  /* What curl needs to sign requests for S3, from the environment. The headers live as long as the process. */
-  struct S3Credentials {
-    std::string userAndPassword;
-    struct curl_slist *headers = nullptr;
-  };
-
-  static const S3Credentials &getS3Credentials() {
-    static const S3Credentials credentials = [] {
-      S3Credentials result;
-      const std::string accessKey = getEnvironment("AWS_ACCESS_KEY_ID"), secretKey = getEnvironment("AWS_SECRET_ACCESS_KEY");
-      if (accessKey.empty() || secretKey.empty()) return result;
-      result.userAndPassword = accessKey + ":" + secretKey;
-      const std::string sessionToken = getEnvironment("AWS_SESSION_TOKEN");
-      if (!sessionToken.empty()) result.headers = curl_slist_append(result.headers, ("x-amz-security-token: " + sessionToken).c_str());
-      return result;
-    }();
-    return credentials;
-  }
-
   struct Transfer {
     const Group *group = nullptr;
     std::string body;
     int attempts = 0;
     bool added = false;
     CURL *curl = nullptr;
+    struct curl_slist *headers = nullptr; // curl does not copy the list of headers, so it lives as long as the transfer
     char errorBuffer[CURL_ERROR_SIZE] = "";
+    ~Transfer() { curl_slist_free_all(headers); }
   };
 
-  static void setOptions(Transfer &transfer) {
+  static void setOptions(Transfer &transfer, const AwsCredentials &credentials) {
     const Group &group = *transfer.group;
     CURL *curl = transfer.curl;
     curl_easy_setopt(curl, CURLOPT_URL, group.url.c_str());
@@ -234,7 +218,7 @@ namespace Kerchunk {
     curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
 #endif
     // Redirects are followed, except for signed requests: the signature is for the host it was made for
-    const bool sign = !group.s3Region.empty() && !getS3Credentials().userAndPassword.empty();
+    const bool sign = !group.s3Region.empty() && credentials.isSet();
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, sign ? 0L : 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, appendToString);
@@ -246,10 +230,14 @@ namespace Kerchunk {
       curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
     }
     if (sign) {
-      const S3Credentials &credentials = getS3Credentials();
+      // libcurl copies these strings
       curl_easy_setopt(curl, CURLOPT_AWS_SIGV4, ("aws:amz:" + group.s3Region + ":s3").c_str());
-      curl_easy_setopt(curl, CURLOPT_USERPWD, credentials.userAndPassword.c_str());
-      if (credentials.headers != nullptr) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, credentials.headers);
+      curl_easy_setopt(curl, CURLOPT_USERPWD, (credentials.accessKeyId + ":" + credentials.secretAccessKey).c_str());
+      // Temporary credentials are only accepted with their session token
+      if (!credentials.sessionToken.empty()) {
+        transfer.headers = curl_slist_append(transfer.headers, ("x-amz-security-token: " + credentials.sessionToken).c_str());
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, transfer.headers);
+      }
     }
   }
 
@@ -284,6 +272,10 @@ namespace Kerchunk {
       return 1;
     }
     const std::vector<Group> groups = makeGroups(ranges, indices, true);
+    // Only asked when something is on S3: the credentials can come from an endpoint
+    bool onS3 = false;
+    for (const Group &group: groups) onS3 = onS3 || !group.s3Region.empty();
+    const AwsCredentials credentials = onS3 ? getAwsCredentials() : AwsCredentials();
     const size_t maxActive = getMaxConnections();
     std::vector<std::unique_ptr<Transfer>> transfers(groups.size());
     size_t next = 0, active = 0;
@@ -296,7 +288,7 @@ namespace Kerchunk {
       if (transfer.curl == nullptr) {
         transfer.curl = curl_easy_init();
         if (transfer.curl == nullptr) return false;
-        setOptions(transfer);
+        setOptions(transfer, credentials);
       }
       if (curl_multi_add_handle(multi, transfer.curl) != CURLM_OK) return false;
       transfer.added = true;
