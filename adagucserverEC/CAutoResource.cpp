@@ -3,6 +3,7 @@
 #include "CTString.h"
 #include "CServerError.h"
 #include "CDFObjectStore.h"
+#include "CCDFKerchunkIO.h"
 #include "CReporter.h"
 #include "CServerParams.h"
 #include "CStopWatch.h"
@@ -177,6 +178,11 @@ int CAutoResource::configureAutoResource(CServerParams *srvParam, bool plain) {
       if (srvParam->checkResolvePath(srvParam->autoResourceLocation, srvParam->internalAutoResourceLocation) == false) {
         CDBDebug("Unable to resolve path for autoresource file %s", srvParam->autoResourceLocation.c_str());
         CDBDebug("Please note that only absolute paths without symbolic links can be used");
+        return 1;
+      }
+      // A kerchunk reference file says where its data is read from: also outside these directories, and over the network
+      if (CDFKerchunkReader::isKerchunkLocation(srvParam->autoResourceLocation) || CDFKerchunkReader::isKerchunkLocation(srvParam->internalAutoResourceLocation)) {
+        CDBError("Kerchunk reference files are not supported as automatic resource, only in the FilePath of a layer");
         return 1;
       }
       isValidResource = true;

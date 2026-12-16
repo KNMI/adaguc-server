@@ -30,7 +30,8 @@
 #include <vector>
 
 /**
- * A directory of kerchunk reference files on S3 is written like the URL of a single reference file, but ending in a slash:
+ * A directory of objects on S3, like kerchunk reference files, is written like the URL of a single object, but ending in a
+ * slash. The mode says that it is on S3, and what the objects are:
  *
  *   single file: https://<host>[:<port>]/<bucket>/[<prefix>/]<name>.json#mode=kerchunk,s3
  *   directory:   https://<host>[:<port>]/<bucket>/[<prefix>/]#mode=kerchunk,s3
@@ -66,7 +67,7 @@ bool isS3ObjectDirectory(const std::string &location);
 /** Splits the location of a directory into its parts. Returns false if it is not a S3 directory. */
 bool parseS3ObjectDirectory(const std::string &location, S3ObjectDirectory &directory);
 
-/** Extracts the objects and the continuation token from the XML of a ListObjectsV2 response. */
+/** Extracts the objects and the continuation token from the XML of a ListObjectsV2 response. Throws int when it is not one. */
 S3ObjectListPage parseS3ObjectListPage(const std::string &xml);
 
 /**
@@ -81,10 +82,8 @@ bool isS3ObjectInDirectory(const std::string &objectLocation, const std::string 
 /**
  * Lists the objects in a S3 directory, including those in subdirectories.
  *
- * Credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, and AWS_SESSION_TOKEN for temporary credentials; the
- * region from aws.region= in the fragment of the location, or from AWS_REGION or AWS_DEFAULT_REGION, else us-east-1. These are
- * the same as the reader uses to open the objects. Without credentials the request is not signed, which works for public
- * buckets.
+ * The credentials (see ObjectStore::getS3Credentials) and the region (see ObjectStore::getS3Region) are the same as the
+ * reader uses to open the objects. Without credentials the request is not signed, which works for public buckets.
  *
  * The modification date of every listed object is made known with setFileDate, so that an object that was written again is
  * scanned again.

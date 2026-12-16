@@ -131,68 +131,58 @@ namespace {
     return bytes;
   }
 
-  /* A number as one element of a CDF type, in the byte order of this machine */
-  bool doubleToElement(double number, CDFType type, std::string &bytes) {
+  /* Calls visitor with a zero of the C type that holds the numbers of a CDF type. Returns false for types without numbers. */
+  template <typename Visitor> bool visitNumericType(CDFType type, Visitor visitor) {
     switch (type) {
     case CDF_BYTE:
-      bytes = toBytes((int8_t)number);
+      visitor((int8_t)0);
       return true;
     case CDF_UBYTE:
-      bytes = toBytes((uint8_t)number);
+      visitor((uint8_t)0);
       return true;
     case CDF_SHORT:
-      bytes = toBytes((int16_t)number);
+      visitor((int16_t)0);
       return true;
     case CDF_USHORT:
-      bytes = toBytes((uint16_t)number);
+      visitor((uint16_t)0);
       return true;
     case CDF_INT:
-      bytes = toBytes((int32_t)number);
+      visitor((int32_t)0);
       return true;
     case CDF_UINT:
-      bytes = toBytes((uint32_t)number);
+      visitor((uint32_t)0);
       return true;
     case CDF_INT64:
-      bytes = toBytes((int64_t)number);
+      visitor((int64_t)0);
       return true;
     case CDF_UINT64:
-      bytes = toBytes((uint64_t)number);
+      visitor((uint64_t)0);
       return true;
     case CDF_FLOAT:
-      bytes = toBytes((float)number);
+      visitor((float)0);
       return true;
     case CDF_DOUBLE:
-      bytes = toBytes(number);
+      visitor((double)0);
       return true;
     default:
       return false;
     }
   }
 
+  /* A number as one element of a CDF type, in the byte order of this machine */
+  bool doubleToElement(double number, CDFType type, std::string &bytes) {
+    return visitNumericType(type, [&](auto zero) { bytes = toBytes((decltype(zero))number); });
+  }
+
   /* A JSON value as one element of a CDF type, in the byte order of this machine */
   bool jsonToElement(const ordered_json &value, CDFType type, std::string &bytes) {
-#define KERCHUNK_JSON_TO_ELEMENT(CDFTYPE, CTYPE)                                                                                                                                                       \
-  case CDFTYPE: {                                                                                                                                                                                      \
-    CTYPE number;                                                                                                                                                                                      \
-    if (!jsonToNumber(value, number)) return false;                                                                                                                                                    \
-    bytes = toBytes(number);                                                                                                                                                                           \
-    return true;                                                                                                                                                                                       \
-  }
-    switch (type) {
-      KERCHUNK_JSON_TO_ELEMENT(CDF_BYTE, int8_t)
-      KERCHUNK_JSON_TO_ELEMENT(CDF_UBYTE, uint8_t)
-      KERCHUNK_JSON_TO_ELEMENT(CDF_SHORT, int16_t)
-      KERCHUNK_JSON_TO_ELEMENT(CDF_USHORT, uint16_t)
-      KERCHUNK_JSON_TO_ELEMENT(CDF_INT, int32_t)
-      KERCHUNK_JSON_TO_ELEMENT(CDF_UINT, uint32_t)
-      KERCHUNK_JSON_TO_ELEMENT(CDF_INT64, int64_t)
-      KERCHUNK_JSON_TO_ELEMENT(CDF_UINT64, uint64_t)
-      KERCHUNK_JSON_TO_ELEMENT(CDF_FLOAT, float)
-      KERCHUNK_JSON_TO_ELEMENT(CDF_DOUBLE, double)
-    default:
-      return false;
-    }
-#undef KERCHUNK_JSON_TO_ELEMENT
+    bool converted = false;
+    visitNumericType(type, [&](auto zero) {
+      decltype(zero) number;
+      converted = jsonToNumber(value, number);
+      if (converted) bytes = toBytes(number);
+    });
+    return converted;
   }
 
   /*
@@ -587,12 +577,10 @@ namespace {
   }
 
   /**
-   * Reads the selection of an array: numbers into numbers (elementSize bytes each, in the byte order of this machine), or
-   * strings into strings. The chunks that are not in the reference file itself are read together, see ObjectStore::readByteRanges.
-   * @return 0 on success, otherwise nonzero with the error logged
+   * The parts of chunks that hold the selection of an array: per dimension the chunks that hold selected indices, and then
+   * all combinations of these.
    */
-  int readSelection(const Kerchunk::References &references, const Kerchunk::Array &array, const std::vector<size_t> &start, const std::vector<size_t> &count, const std::vector<ptrdiff_t> &stride,
-                    char *numbers, std::vector<std::string> *strings) {
+  std::vector<ChunkPart> getChunkParts(const Kerchunk::Array &array, const std::vector<size_t> &start, const std::vector<size_t> &count, const std::vector<ptrdiff_t> &stride) {
     const size_t numDims = array.shape.size();
 
     // Per dimension, the chunks that hold selected indices
@@ -613,7 +601,7 @@ namespace {
       }
     }
 
-    // All combinations of the spans of the dimensions are the chunk parts to read
+    // All combinations of the spans of the dimensions
     std::vector<ChunkPart> parts;
     std::vector<size_t> combination(numDims, 0);
     while (true) {
@@ -636,6 +624,19 @@ namespace {
       }
       if (dim < 0) break;
     }
+
+    return parts;
+  }
+
+  /**
+   * Reads the selection of an array: numbers into numbers (elementSize bytes each, in the byte order of this machine), or
+   * strings into strings. The chunks that are not in the reference file itself are read together, see ObjectStore::readByteRanges.
+   * @return 0 on success, otherwise nonzero with the error logged
+   */
+  int readSelection(const Kerchunk::References &references, const Kerchunk::Array &array, const std::vector<size_t> &start, const std::vector<size_t> &count, const std::vector<ptrdiff_t> &stride,
+                    char *numbers, std::vector<std::string> *strings) {
+    const size_t numDims = array.shape.size();
+    std::vector<ChunkPart> parts = getChunkParts(array, start, count, stride);
 
     std::vector<size_t> outStrides(numDims, 1), chunkStrides(numDims, 1);
     for (ptrdiff_t dim = (ptrdiff_t)numDims - 2; dim >= 0; dim--) outStrides[dim] = outStrides[dim + 1] * count[dim + 1];
@@ -723,8 +724,7 @@ namespace {
       status = ObjectStore::readByteRanges(ranges, [&](size_t index, std::string &data) { process(parts[partsOfRanges[index]], data); });
     }
     if (status != 0 || !error.empty()) {
-      CDBError("Unable to read variable [%s] through kerchunk references [%s]%s%s", array.key.c_str(), references.location.c_str(), error.empty() ? "" : ": ", error.c_str());
-      return 1;
+      return Kerchunk::logProblem(references.location, "variable [" + array.key + "] cannot be read" + (error.empty() ? "" : ": " + error));
     }
 
     if (!fixedStrings.empty()) {
@@ -882,13 +882,11 @@ int CDFKerchunkReader::_readVariableData(CDF::Variable *var, CDFType type) { ret
 int CDFKerchunkReader::_readVariableData(CDF::Variable *var, CDFType type, size_t *start, size_t *count, ptrdiff_t *stride) {
   const auto found = arrays.find(var->name);
   if (found == arrays.end() || references == nullptr) {
-    CDBError("Variable [%s] is not an array in kerchunk references [%s]", var->name.c_str(), fileName.c_str());
-    return 1;
+    return Kerchunk::logProblem(fileName, "variable [" + var->name + "] is not an array in the references");
   }
   const Kerchunk::Array &array = *found->second;
   if (!array.unsupported.empty()) {
-    CDBError("Unable to read variable [%s] through kerchunk references [%s]: %s", var->name.c_str(), fileName.c_str(), array.unsupported.c_str());
-    return 1;
+    return Kerchunk::logProblem(fileName, "variable [" + var->name + "] cannot be read: " + array.unsupported);
   }
   const bool isStringVariable = array.type == CDF_STRING || array.charsAsStrings;
   if (isStringVariable != (type == CDF_STRING)) {

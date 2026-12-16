@@ -83,6 +83,11 @@ class runAdaguc:
             adagucenv["LD_LIBRARY_PATH"] = ld_library_path
         # S3 credentials, region and endpoint for kerchunk references and the files they point to
         adagucenv.update({k: v for k, v in os.environ.items() if k.startswith("AWS_")})
+        # What libcurl takes from the environment to reach them: a proxy, and the certificates of an endpoint with its own CA
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"):
+            for key in (name, name.lower()):
+                if os.getenv(key):
+                    adagucenv[key] = os.getenv(key)
 
         return adagucenv
 

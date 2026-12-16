@@ -25,6 +25,8 @@
 
 #include "KerchunkReferences.h"
 #include "objectstore/ByteRangeReader.h"
+#include "objectstore/ObjectStoreUtils.h"
+#include "CDirReader.h"
 #include "CDebugger.h"
 #include "CTString.h"
 
@@ -37,29 +39,15 @@ namespace Kerchunk {
   static const char *const KERCHUNK_EXTENSION = ".kerchunk.json";
   static const char *const BASE64_PREFIX = "base64:";
 
-  static std::string getEnvironment(const char *name) {
-    const char *value = getenv(name);
-    return value == nullptr ? "" : value;
-  }
+  using ObjectStore::getEnvironment;
+  using ObjectStore::Location;
+  using ObjectStore::parseLocation;
+  using ObjectStore::percentEncodePath;
 
-  bool Location::hasMode(const char *mode) const { return std::find(modes.begin(), modes.end(), mode) != modes.end(); }
-
-  Location parseLocation(const std::string &location) {
-    Location result;
-    const auto hash = location.find('#');
-    result.url = location.substr(0, hash);
-    if (hash == std::string::npos) return result;
-    result.hasFragment = true;
-    for (const auto &parameter: CT::split(location.substr(hash + 1), "&")) {
-      const auto equals = parameter.find('=');
-      const std::string key = parameter.substr(0, equals);
-      const std::string value = equals == std::string::npos ? "" : parameter.substr(equals + 1);
-      result.parameters[key] = value;
-      if (key == "mode") {
-        for (const auto &mode: CT::split(value, ",")) result.modes.push_back(mode);
-      }
-    }
-    return result;
+  int logProblem(const std::string &location, const std::string &problem, const std::string &detail) {
+    CDBWarning("Kerchunk references [%s]: %s%s%s", location.c_str(), problem.c_str(), detail.empty() ? "" : ": ", detail.c_str());
+    CDBError("Unable to read through kerchunk references: %s", problem.c_str());
+    return 1;
   }
 
   bool isKerchunkLocation(const std::string &location) {
@@ -111,28 +99,12 @@ namespace Kerchunk {
       result = Json::parse(quoteNonFiniteNumbers(text));
       return true;
     } catch (const std::exception &exception) {
-      CDBError("Unable to parse [%s] as JSON: %s", description.c_str(), exception.what());
+      logProblem(description, "it is not valid JSON", exception.what());
       return false;
     }
   }
 
   bool parseJson(const std::string &text, nlohmann::ordered_json &result, const std::string &description) { return parseJsonAs(text, result, description); }
-
-  /* Percent-encodes everything except the unreserved characters and the slash */
-  static std::string percentEncodePath(const std::string &path) {
-    static const char *hex = "0123456789ABCDEF";
-    std::string result;
-    for (const unsigned char c: path) {
-      if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' || c == '/') {
-        result += (char)c;
-      } else {
-        result += '%';
-        result += hex[c >> 4];
-        result += hex[c & 15];
-      }
-    }
-    return result;
-  }
 
   /* https://host:port of a URL, without path; empty when it has no host */
   static std::string getOrigin(const std::string &url) {
@@ -141,12 +113,6 @@ namespace Kerchunk {
     const auto pathStart = url.find('/', schemeEnd + 3);
     const std::string origin = url.substr(0, pathStart);
     return origin.size() > schemeEnd + 3 ? origin : "";
-  }
-
-  static bool hasScheme(const std::string &url) {
-    const auto schemeEnd = url.find("://");
-    if (schemeEnd == std::string::npos || schemeEnd == 0) return false;
-    return std::all_of(url.begin(), url.begin() + schemeEnd, [](unsigned char c) { return isalnum(c) || c == '+' || c == '-' || c == '.'; });
   }
 
   /** What the files in a reference file are resolved against */
@@ -163,10 +129,7 @@ namespace Kerchunk {
   static Base getBase(const std::string &location) {
     Base base;
     const Location parsed = parseLocation(location);
-    base.s3Region = parsed.parameters.count("aws.region") ? parsed.parameters.at("aws.region") : "";
-    if (base.s3Region.empty()) base.s3Region = getEnvironment("AWS_REGION");
-    if (base.s3Region.empty()) base.s3Region = getEnvironment("AWS_DEFAULT_REGION");
-    if (base.s3Region.empty()) base.s3Region = "us-east-1";
+    base.s3Region = ObjectStore::getS3Region(parsed);
 
     base.url = parsed.url;
     if (ObjectStore::isHttpUrl(base.url) && parsed.hasMode("s3")) {
@@ -189,7 +152,7 @@ namespace Kerchunk {
       base.isS3 = true;
     } else if (CT::startsWith(base.url, "file://")) {
       base.url = base.url.substr(7);
-    } else if (hasScheme(base.url) && !ObjectStore::isHttpUrl(base.url)) {
+    } else if (isUrl(base.url) && !ObjectStore::isHttpUrl(base.url)) {
       base.problem = "only http, https, s3 and file locations are supported";
       return base;
     }
@@ -219,7 +182,7 @@ namespace Kerchunk {
       return "";
     }
     const bool isFileUrl = CT::startsWith(target, "file://");
-    if (hasScheme(target) && !isFileUrl) return "only http, https, s3 and file URLs are supported";
+    if (isUrl(target) && !isFileUrl) return "only http, https, s3 and file URLs are supported";
     const std::string path = isFileUrl ? target.substr(7) : target;
     if (isFileUrl || path[0] == '/') {
       // What is published on a web server or in a bucket does not get to read the disk of this server
@@ -259,8 +222,7 @@ namespace Kerchunk {
     references.location = location;
     const Base base = getBase(location);
     if (!base.problem.empty()) {
-      CDBError("Unable to read kerchunk references [%s]: %s", location.c_str(), base.problem.c_str());
-      return 1;
+      return logProblem(location, base.problem);
     }
 
     // Keys in any order: a reference file can have a reference for every chunk of many files
@@ -268,8 +230,7 @@ namespace Kerchunk {
     if (!parseJsonAs(text, document, location)) return 1;
     text = std::string();
     if (!document.is_object()) {
-      CDBError("[%s] is not a kerchunk reference file: it is not a JSON object", location.c_str());
-      return 1;
+      return logProblem(location, "this is not a kerchunk reference file: it is not a JSON object");
     }
     std::map<std::string, std::string> templates;
     nlohmann::json *refs = &document;
@@ -278,8 +239,7 @@ namespace Kerchunk {
       refs = &*version1;
       const auto gen = document.find("gen");
       if (gen != document.end() && !gen->empty()) {
-        CDBError("Unable to read kerchunk references [%s]: generated references (gen) are not supported", location.c_str());
-        return 1;
+        return logProblem(location, "generated references (gen) are not supported");
       }
       const auto found = document.find("templates");
       if (found != document.end() && found->is_object()) {
@@ -296,8 +256,7 @@ namespace Kerchunk {
       }
     }
     if (!hasZarrMetadata) {
-      CDBError("[%s] is not a kerchunk reference file: it has no .zgroup, .zarray or .zattrs", location.c_str());
-      return 1;
+      return logProblem(location, "this is not a kerchunk reference file: it has no .zgroup, .zarray or .zattrs");
     }
 
     std::unordered_map<std::string, uint32_t> fileIndices;
@@ -311,26 +270,21 @@ namespace Kerchunk {
         const bool valid = (value.size() == 1 || value.size() == 3) && (value[0].is_string() || value[0].is_null()) &&
                            (value.size() == 1 || (value[1].is_number_unsigned() && value[2].is_number_unsigned()));
         if (!valid || isMetadata) {
-          CDBError("Unable to read kerchunk references [%s]: reference [%s] is %s", location.c_str(), key.c_str(),
-                   isMetadata ? "metadata, which is only supported in the reference file itself" : "not [file] or [file, offset, length]");
-          return 1;
+          return logProblem(location, "reference [" + key + "] is " + (isMetadata ? "metadata, which is only supported in the reference file itself" : "not [file] or [file, offset, length]"));
         }
         if (value[0].is_null()) {
-          CDBError("Unable to read kerchunk references [%s]: reference [%s] does not name a file", location.c_str(), key.c_str());
-          return 1;
+          return logProblem(location, "reference [" + key + "] does not name a file");
         }
         std::string target = value[0].get<std::string>();
         if (target.find("{{") != std::string::npos && !fillTemplates(target, templates)) {
-          CDBError("Unable to read kerchunk references [%s]: reference [%s] uses a template that is not supported: %s", location.c_str(), key.c_str(), target.c_str());
-          return 1;
+          return logProblem(location, "reference [" + key + "] uses a template that is not supported", target);
         }
         auto found = fileIndices.find(target);
         if (found == fileIndices.end()) {
           ReferencedFile file;
           const std::string problem = resolveTarget(target, base, file);
           if (!problem.empty()) {
-            CDBError("Unable to read kerchunk references [%s]: reference [%s] to [%s]: %s", location.c_str(), key.c_str(), target.c_str(), problem.c_str());
-            return 1;
+            return logProblem(location, "reference [" + key + "]: " + problem, target);
           }
           found = fileIndices.emplace(target, (uint32_t)references.files.size()).first;
           references.files.push_back(file);
@@ -355,8 +309,7 @@ namespace Kerchunk {
         if (CT::startsWith(data, BASE64_PREFIX)) {
           std::string decoded;
           if (!CT::decodeBase64(std::string_view(data).substr(strlen(BASE64_PREFIX)), decoded)) {
-            CDBError("Unable to read kerchunk references [%s]: [%s] is not valid base64", location.c_str(), key.c_str());
-            return 1;
+            return logProblem(location, "[" + key + "] is not valid base64");
           }
           data.swap(decoded);
         }
@@ -375,8 +328,7 @@ namespace Kerchunk {
         references.metadata[key] = nlohmann::ordered_json::parse(value.dump());
         continue;
       }
-      CDBError("Unable to read kerchunk references [%s]: [%s] is not a reference, text or metadata", location.c_str(), key.c_str());
-      return 1;
+      return logProblem(location, "[" + key + "] is not a reference, text or metadata");
     }
     return 0;
   }
@@ -384,16 +336,14 @@ namespace Kerchunk {
   int readReferences(const std::string &location, References &references) {
     const Base base = getBase(location);
     if (!base.problem.empty()) {
-      CDBError("Unable to read kerchunk references [%s]: %s", location.c_str(), base.problem.c_str());
-      return 1;
+      return logProblem(location, base.problem);
     }
     ObjectStore::ByteRange range;
     range.url = base.url;
     if (base.isS3) range.s3Region = base.s3Region;
     std::string text;
     if (ObjectStore::readByteRanges({range}, [&text](size_t, std::string &data) { text.swap(data); }) != 0) {
-      CDBError("Unable to read kerchunk references [%s]", location.c_str());
-      return 1;
+      return logProblem(location, "the reference file cannot be read");
     }
     return parseReferences(text, location, references);
   }

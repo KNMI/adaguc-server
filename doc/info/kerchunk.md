@@ -163,3 +163,27 @@ What is read
     reads as 0, where the NetCDF library gives its default fill value.
 -   Per request the reference file is read once and whole. Reference files are not cached between requests; with the
     reference files on disk, a request only reads from S3 what it needs of the NetCDF file.
+-   A reference without offset and length is a whole file. What is read whole is kept in memory and can be at most
+    512 MB; this also holds for the reference file itself, and for a file on a web server that does not do range
+    requests. Chunks that are read with a range have no limit.
+
+Limits and errors
+-----------------
+
+-   A reference file says where its data is read from: any file on the disk of the server, and any URL. So only use
+    reference files that you trust, and note who can write to the bucket or directory they are in. A reference file that
+    is read over the network cannot refer to files on disk.
+-   For the same reason a reference file is not read as automatic resource (`source=`, autowms): only from the
+    `FilePath` of a layer.
+-   When reading fails, the error that the client gets says what went wrong, like
+    `Unable to read from the object store: it does not exist (HTTP status 404)`. The URL and what the server answered
+    are in the log of adaguc-server, in the line before it.
+-   Requests go through the proxy in `HTTPS_PROXY` or `HTTP_PROXY`, and an endpoint with certificates of its own CA is
+    reached with `SSL_CERT_FILE` or `CURL_CA_BUNDLE`, as libcurl reads these.
+
+Building
+--------
+
+Reading over HTTP(S) and from S3 needs libcurl 7.75 or newer. The zstd and blosc libraries are optional: without them
+adaguc-server builds, and reading a variable that is compressed with zstd or blosc gives an error that says so. The
+Docker image has both.

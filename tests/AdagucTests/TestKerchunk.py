@@ -77,7 +77,8 @@ class BucketHandler(BaseHTTPRequestHandler):
             self.list_objects(query.get("prefix", [""])[0])
             return
         path = os.path.normpath(os.path.join(KERCHUNK_DATA, urllib.parse.unquote(url.path).removeprefix("/bucket/")))
-        if not url.path.startswith("/bucket/") or not path.startswith(KERCHUNK_DATA) or not os.path.isfile(path):
+        is_gone = self.server.gone_suffix is not None and path.endswith(self.server.gone_suffix)
+        if not url.path.startswith("/bucket/") or not path.startswith(KERCHUNK_DATA) or not os.path.isfile(path) or is_gone:
             self.send_error(404)
             return
         with open(path, "rb") as file:
@@ -149,6 +150,8 @@ def bucket():
     server = ThreadingHTTPServer(("127.0.0.1", 0), BucketHandler)
     server.requests = []
     server.supports_ranges = True
+    # Files with a name ending in this are answered with 404, as if they were removed
+    server.gone_suffix = None
     server.last_modified = "2024-06-03T10:11:12.000Z"
     server.credentials_token = "testauthorizationtoken"
     server.url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -289,6 +292,43 @@ class TestKerchunk:
         finally:
             bucket.supports_ranges = True
         assert image == run(self.env(), f"{GETMAP}&LAYERS=temperature_netcdf&TIME={TIMES_NETCDF4[0]}")
+
+    def test_kerchunk_file_that_is_gone_gives_an_error(self, bucket):
+        """
+        When the NetCDF file cannot be read, the request fails with an error. The error does not tell where the NetCDF file
+        is: that is in the log.
+        """
+        env = self.http_env(bucket)
+        bucket.supports_ranges = True
+        update_db(env, force_update=True)
+        bucket.gone_suffix = ".nc"
+        try:
+            status, data, _ = AdagucTestTools().runADAGUCServer(f"{GETMAP}&LAYERS=temperature_http&TIME={TIMES_NETCDF4[0]}", env=env)
+        finally:
+            bucket.gone_suffix = None
+        message = to_bytes(data).decode(errors="replace")
+        # Not a crash: the answer is a service exception
+        assert status == 0
+        assert "ServiceException" in message
+        assert "HTTP status 404" in message
+        # The file of the layer is named, like for every layer that cannot be read; the NetCDF file it points to is not
+        assert "/bucket/netcdf/" not in message
+
+    def test_kerchunk_is_not_an_automatic_resource(self):
+        """
+        A reference file says where its data is read from, also outside the directories of automatic resources and over the
+        network. So it is refused as source=, where the NetCDF file next to it is accepted.
+        """
+        env = {"ADAGUC_CONFIG": ADAGUC_PATH + "/data/config/adaguc.autoresource.xml"}
+        query = "SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities&source="
+        status, data, _ = AdagucTestTools().runADAGUCServer(query + "kerchunk/netcdf/kerchunktest_netcdf4.nc", env=env)
+        assert status == 0
+        assert "<Name>temperature</Name>" in to_bytes(data).decode()
+        _, data, _ = AdagucTestTools().runADAGUCServer(query + "kerchunk/references_kerchunk/kerchunktest_netcdf4.nc.kerchunk.json", env=env)
+        message = to_bytes(data).decode(errors="replace")
+        assert "ServiceException" in message
+        assert "Kerchunk reference files are not supported as automatic resource" in message
+        assert "<Name>temperature</Name>" not in message
 
     def test_kerchunk_scan_s3_directory(self, bucket):
         """The reference files below a prefix of a bucket are listed and scanned like the files of a directory"""

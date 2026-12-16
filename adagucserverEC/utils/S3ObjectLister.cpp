@@ -27,11 +27,14 @@
 #include "CDebugger.h"
 #include "CDirReader.h"
 #include "CTString.h"
+#include "objectstore/ObjectStoreUtils.h"
 #include "objectstore/S3Credentials.h"
 
 #include <algorithm>
 #include <cstdlib>
 #include <curl/curl.h>
+#include <libxml/parser.h>
+#include <libxml/tree.h>
 #include <map>
 
 static const long S3_CONNECT_TIMEOUT_SECONDS = 10;
@@ -41,47 +44,12 @@ static const char *S3_DEFAULT_FILTER = "\\.json$";
 /* A scan asks for the same directory once per layer; within one process the bucket is listed once. */
 static std::map<std::string, std::vector<std::string>> listedDirectories;
 
-static std::string getEnvironment(const char *name) {
-  const char *value = getenv(name);
-  return value == nullptr ? "" : value;
-}
-
-/* Splits a location in the part before the # and the fragment, which includes the #. */
-static void splitFragment(const std::string &location, std::string &url, std::string &fragment) {
-  const auto hash = location.find('#');
-  url = location.substr(0, hash);
-  fragment = hash == std::string::npos ? "" : location.substr(hash);
-}
-
-/* The value of a parameter in a fragment like #mode=kerchunk,s3&aws.region=eu-west-1 */
-static std::string getFragmentParameter(const std::string &fragment, const std::string &name) {
-  if (fragment.size() < 2) return "";
-  for (const auto &parameter: CT::split(fragment.substr(1), "&")) {
-    if (CT::startsWith(parameter, name + "=")) return parameter.substr(name.size() + 1);
-  }
-  return "";
-}
-
-static bool fragmentHasS3Mode(const std::string &fragment) {
-  for (const auto &mode: CT::split(getFragmentParameter(fragment, "mode"), ",")) {
-    if (mode == "s3") return true;
-  }
-  return false;
-}
-
-static std::string getS3Region(const std::string &fragment) {
-  std::string region = getFragmentParameter(fragment, "aws.region");
-  if (region.empty()) region = getEnvironment("AWS_REGION");
-  if (region.empty()) region = getEnvironment("AWS_DEFAULT_REGION");
-  if (region.empty()) region = "us-east-1";
-  return region;
-}
-
 bool parseS3ObjectDirectory(const std::string &location, S3ObjectDirectory &directory) {
-  std::string url;
-  splitFragment(location, url, directory.fragment);
+  const ObjectStore::Location parsed = ObjectStore::parseLocation(location);
+  const std::string &url = parsed.url;
+  directory.fragment = parsed.fragment;
   const std::string scheme = CT::startsWith(url, "https://") ? "https://" : CT::startsWith(url, "http://") ? "http://" : "";
-  if (scheme.empty() || !CT::endsWith(url, "/") || !fragmentHasS3Mode(directory.fragment)) {
+  if (scheme.empty() || !CT::endsWith(url, "/") || !parsed.hasMode("s3")) {
     return false;
   }
   const auto bucketStart = url.find('/', scheme.size());
@@ -104,8 +72,7 @@ bool isS3ObjectDirectory(const std::string &location) {
 }
 
 std::string getS3ObjectName(const std::string &objectLocation) {
-  std::string url, fragment;
-  splitFragment(objectLocation, url, fragment);
+  const std::string url = ObjectStore::parseLocation(objectLocation).url;
   return url.substr(url.find_last_of('/') + 1);
 }
 
@@ -114,8 +81,8 @@ bool isS3ObjectInDirectory(const std::string &objectLocation, const std::string 
   if (!parseS3ObjectDirectory(directoryLocation, directory)) {
     return false;
   }
-  std::string objectUrl, objectFragment;
-  splitFragment(objectLocation, objectUrl, objectFragment);
+  const ObjectStore::Location object = ObjectStore::parseLocation(objectLocation);
+  const std::string &objectUrl = object.url, &objectFragment = object.fragment;
   const std::string directoryUrl = directory.endpoint + "/" + directory.bucket + "/" + directory.prefix;
   if (objectFragment != directory.fragment || !CT::startsWith(objectUrl, directoryUrl) || objectUrl.size() == directoryUrl.size() || CT::endsWith(objectUrl, "/")) {
     return false;
@@ -123,54 +90,50 @@ bool isS3ObjectInDirectory(const std::string &objectLocation, const std::string 
   return CT::testRegEx(getS3ObjectName(objectLocation), filter.empty() ? S3_DEFAULT_FILTER : filter.c_str());
 }
 
-static std::string decodeXMLEntities(std::string text) {
-  static const std::pair<const char *, const char *> entities[] = {{"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&apos;", "'"}, {"&amp;", "&"}};
-  for (const auto &entity: entities) {
-    text = CT::replace(text, entity.first, entity.second);
-  }
+/* The text of an element, with entities resolved */
+static std::string getElementText(xmlNode *element) {
+  xmlChar *content = xmlNodeGetContent(element);
+  std::string text = content == nullptr ? "" : (const char *)content;
+  xmlFree(content);
   return text;
 }
 
-/* Returns the text of the first <tag>...</tag> at or after position from, and moves from behind it. Returns false if there is none. */
-static bool nextElementText(const std::string &xml, const std::string &tag, size_t &from, std::string &text) {
-  const std::string open = "<" + tag + ">", close = "</" + tag + ">";
-  const auto start = xml.find(open, from);
-  if (start == std::string::npos) return false;
-  const auto end = xml.find(close, start + open.size());
-  if (end == std::string::npos) return false;
-  text = xml.substr(start + open.size(), end - start - open.size());
-  from = end + close.size();
-  return true;
-}
+static bool isElement(xmlNode *node, const char *name) { return node->type == XML_ELEMENT_NODE && xmlStrcmp(node->name, (const xmlChar *)name) == 0; }
 
 S3ObjectListPage parseS3ObjectListPage(const std::string &xml) {
   S3ObjectListPage page;
-  size_t position = 0;
-  std::string contents;
-  while (nextElementText(xml, "Contents", position, contents)) {
-    S3Object object;
-    size_t keyPosition = 0, datePosition = 0;
-    std::string key, lastModified;
-    if (!nextElementText(contents, "Key", keyPosition, key)) continue;
-    object.key = decodeXMLEntities(key);
-    // 2024-06-01T12:34:56.789Z, kept in seconds like the dates of files on disk
-    if (nextElementText(contents, "LastModified", datePosition, lastModified) && lastModified.size() >= 19) object.lastModified = lastModified.substr(0, 19) + "Z";
-    page.objects.push_back(object);
+  // Not over the network, and without expanding entities that the document defines itself
+  xmlDoc *document = xmlReadMemory(xml.data(), (int)xml.size(), "ListObjectsV2.xml", nullptr, XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING);
+  xmlNode *root = document == nullptr ? nullptr : xmlDocGetRootElement(document);
+  if (root == nullptr || !isElement(root, "ListBucketResult")) {
+    if (document != nullptr) xmlFreeDoc(document);
+    CDBError("The response of the S3 bucket is not a list of objects");
+    throw(__LINE__);
   }
-  position = 0;
-  std::string truncated, token;
-  if (nextElementText(xml, "IsTruncated", position, truncated) && truncated == "true") {
-    position = 0;
-    if (nextElementText(xml, "NextContinuationToken", position, token)) {
-      page.nextContinuationToken = decodeXMLEntities(token);
+  bool isTruncated = false;
+  std::string nextContinuationToken;
+  for (xmlNode *node = root->children; node != nullptr; node = node->next) {
+    if (isElement(node, "IsTruncated")) {
+      isTruncated = getElementText(node) == "true";
+    } else if (isElement(node, "NextContinuationToken")) {
+      nextContinuationToken = getElementText(node);
+    } else if (isElement(node, "Contents")) {
+      S3Object object;
+      for (xmlNode *field = node->children; field != nullptr; field = field->next) {
+        if (isElement(field, "Key")) {
+          object.key = getElementText(field);
+        } else if (isElement(field, "LastModified")) {
+          // 2024-06-01T12:34:56.789Z, kept in seconds like the dates of files on disk
+          const std::string lastModified = getElementText(field);
+          if (lastModified.size() >= 19) object.lastModified = lastModified.substr(0, 19) + "Z";
+        }
+      }
+      if (!object.key.empty()) page.objects.push_back(object);
     }
   }
+  xmlFreeDoc(document);
+  if (isTruncated) page.nextContinuationToken = nextContinuationToken;
   return page;
-}
-
-static size_t appendToString(char *data, size_t size, size_t count, void *destination) {
-  static_cast<std::string *>(destination)->append(data, size * count);
-  return size * count;
 }
 
 /* Does one ListObjectsV2 request for all keys that start with prefix, and returns the body. Throws int on failure. */
@@ -191,19 +154,20 @@ static std::string requestS3ObjectListPage(CURL *curl, const S3ObjectDirectory &
   std::string body;
   char errorBuffer[CURL_ERROR_SIZE] = "";
   curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, appendToString);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, ObjectStore::appendToString);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
   curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, errorBuffer);
   const CURLcode result = curl_easy_perform(curl);
   long httpStatus = 0;
   curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
   curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, nullptr);
+  // A layer is also scanned by the request that first asks for it, so the bucket and what it answers go to the log only
   if (result != CURLE_OK) {
-    CDBError("Unable to list S3 bucket [%s] at [%s]: %s", directory.bucket.c_str(), directory.endpoint.c_str(), errorBuffer[0] != 0 ? errorBuffer : curl_easy_strerror(result));
+    ObjectStore::logReadFailure(url, std::string("unable to list the S3 bucket: ") + curl_easy_strerror(result), errorBuffer);
     throw(__LINE__);
   }
   if (httpStatus != 200) {
-    CDBError("Unable to list S3 bucket [%s] at [%s]: HTTP status %ld: %s", directory.bucket.c_str(), directory.endpoint.c_str(), httpStatus, body.substr(0, 300).c_str());
+    ObjectStore::logReadFailure(url, "unable to list the S3 bucket: HTTP status " + std::to_string(httpStatus), body);
     throw(__LINE__);
   }
   return body;
@@ -226,14 +190,7 @@ struct S3ListCurl {
 
     const ObjectStore::S3Credentials credentials = ObjectStore::getS3Credentials();
     if (credentials.isSet()) {
-      // libcurl copies these strings
-      curl_easy_setopt(curl, CURLOPT_AWS_SIGV4, ("aws:amz:" + getS3Region(fragment) + ":s3").c_str());
-      curl_easy_setopt(curl, CURLOPT_USERPWD, (credentials.accessKeyId + ":" + credentials.secretAccessKey).c_str());
-      // Temporary credentials are only accepted with their session token. libcurl does not copy the list of headers.
-      if (!credentials.sessionToken.empty()) {
-        headers = curl_slist_append(headers, ("x-amz-security-token: " + credentials.sessionToken).c_str());
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-      }
+      ObjectStore::signForS3(curl, ObjectStore::getS3Region(ObjectStore::parseLocation(fragment)), credentials, headers);
     }
   }
   ~S3ListCurl() {
@@ -244,26 +201,10 @@ struct S3ListCurl {
   S3ListCurl &operator=(const S3ListCurl &) = delete;
 };
 
-/* The key of an object as the path of its URL */
-static std::string encodeKey(const std::string &key) {
-  static const char *hex = "0123456789ABCDEF";
-  std::string result;
-  for (const unsigned char c: key) {
-    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~' || c == '/') {
-      result += (char)c;
-    } else {
-      result += '%';
-      result += hex[c >> 4];
-      result += hex[c & 15];
-    }
-  }
-  return result;
-}
-
 std::vector<std::string> listS3Objects(const std::string &location, const std::string &filter, const std::string &subDirectory) {
   S3ObjectDirectory directory;
   if (!parseS3ObjectDirectory(location, directory)) {
-    CDBError("[%s] is not a S3 directory, expected http(s)://<host>/<bucket>/[<prefix>/]#mode=kerchunk,s3", location.c_str());
+    CDBError("[%s] is not a S3 directory, expected http(s)://<host>/<bucket>/[<prefix>/]#mode=s3 (with the mode of the objects, like #mode=kerchunk,s3)", location.c_str());
     throw(__LINE__);
   }
   std::string prefix = directory.prefix;
@@ -293,7 +234,7 @@ std::vector<std::string> listS3Objects(const std::string &location, const std::s
       const std::string name = object.key.substr(object.key.find_last_of('/') + 1);
       if (name.empty() || name[0] == '.' || !CT::startsWith(object.key, prefix)) continue;
       if (!CT::testRegEx(name, nameFilter.c_str())) continue;
-      const std::string objectLocation = directory.endpoint + "/" + directory.bucket + "/" + encodeKey(object.key) + directory.fragment;
+      const std::string objectLocation = directory.endpoint + "/" + directory.bucket + "/" + ObjectStore::percentEncodePath(object.key) + directory.fragment;
       if (!object.lastModified.empty()) setFileDate(objectLocation, object.lastModified);
       objects.push_back(objectLocation);
     }

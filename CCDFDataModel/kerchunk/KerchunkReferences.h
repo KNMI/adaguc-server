@@ -47,7 +47,7 @@
  *
  *   /data/file.nc.kerchunk.json                                 on disk; any name with <DataReader>KERCHUNK</DataReader>
  *   https://<host>/<path>/file.json#mode=kerchunk               over HTTP(S)
- *   https://<host>/<bucket>/<key>#mode=kerchunk,s3              on S3: signed when the environment has AWS credentials
+ *   https://<host>/<bucket>/<key>#mode=kerchunk,s3              on S3: signed when there are credentials, see objectstore/S3Credentials.h
  *   s3://<bucket>/<key>#mode=kerchunk                           on S3, at the endpoint in AWS_ENDPOINT_URL_S3 or AWS_ENDPOINT_URL
  *
  * The files that the references point to:
@@ -60,17 +60,6 @@
  *                                   reference file be moved along with the file it describes.
  */
 namespace Kerchunk {
-
-  /** A location split in the part before the # and the parameters of the fragment, like #mode=kerchunk,s3&aws.region=eu-west-1 */
-  struct Location {
-    std::string url;
-    bool hasFragment = false;
-    std::map<std::string, std::string> parameters;
-    std::vector<std::string> modes;
-    bool hasMode(const char *mode) const;
-  };
-
-  Location parseLocation(const std::string &location);
 
   /**
    * True when the location is read as a kerchunk reference file without being told so: it has kerchunk in the mode of its
@@ -98,6 +87,13 @@ namespace Kerchunk {
     std::unordered_map<std::string, ChunkReference> chunks;    // Chunk key, like temperature/0.0.1, to where it is
     std::unordered_map<std::string, std::string> inlineChunks; // Chunks that are in the reference file itself
   };
+
+  /**
+   * Logs a problem with a reference file and returns 1. The log gets the location of the reference file and the detail, like
+   * the file that a reference points to; the error, which adaguc-server also shows to who did the request, only has the
+   * problem: where the files are is not for them.
+   */
+  int logProblem(const std::string &location, const std::string &problem, const std::string &detail = "");
 
   /** Reads and parses a reference file. Returns 0 on success, otherwise nonzero with the error logged. */
   int readReferences(const std::string &location, References &references);

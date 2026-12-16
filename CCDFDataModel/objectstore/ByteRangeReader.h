@@ -55,6 +55,9 @@ namespace ObjectStore {
    *
    * A file or object that does not exist is an error, like a range that lies beyond its end.
    *
+   * A range with length 0 is the whole file or object from its offset. What is read whole, also when a server sends an
+   * object whole because it does not do range requests, may have at most 512 MB.
+   *
    * @return 0 on success, otherwise nonzero with the error logged. The callback may already have been called for some ranges.
    */
   int readByteRanges(const std::vector<ByteRange> &ranges, const ByteRangeCallback &callback);
@@ -64,9 +67,6 @@ namespace ObjectStore {
 
   /** The number of HTTP requests this process did, for tests and debug logging */
   size_t getNumberOfRequests();
-
-  /** True for http:// and https:// */
-  bool isHttpUrl(const std::string &url);
 
 } // namespace ObjectStore
 

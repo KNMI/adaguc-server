@@ -4,7 +4,8 @@ find_package(HDF5 REQUIRED)
 find_package(UDUNITS2 REQUIRED)
 find_package(PNG REQUIRED)
 find_package(PROJ REQUIRED)
-find_package(CURL REQUIRED)
+# Reading from HTTP(S) and S3 (objectstore/): signing requests for S3 needs libcurl 7.75
+find_package(CURL 7.75 REQUIRED)
 find_package(ZLIB REQUIRED)
 
 # Optional compressors for the chunks that kerchunk references point to
@@ -67,6 +68,8 @@ add_library(CCDFDataModel
     objectstore/ByteRangeReader.cpp
     objectstore/S3Credentials.h
     objectstore/S3Credentials.cpp
+    objectstore/ObjectStoreUtils.h
+    objectstore/ObjectStoreUtils.cpp
 )
 
 target_include_directories(CCDFDataModel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${LIBXML2_INCLUDE_DIR} ${HDF5_INCLUDE_DIR} ${PROJ_INCLUDE_DIR} ${CURL_INCLUDE_DIRS})

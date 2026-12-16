@@ -322,9 +322,9 @@ Delete the reference file of 1 January from the bucket and run `scan.sh -d tg1`.
 
 | You see | Check |
 | ------- | ----- |
-| The scan stops with `Unable to list S3 bucket` | The endpoint, bucket and credentials. Is the URL in `FilePath` path style (`https://endpoint/bucket/prefix/`) and does it end in a slash? |
+| The scan stops with `unable to list the S3 bucket` | The line above it in the output names the bucket and what it answered. Check the endpoint, bucket and credentials. Is the URL in `FilePath` path style (`https://endpoint/bucket/prefix/`) and does it end in a slash? |
 | The layer has no time steps | Does `filter` match the names of the reference files? Without `filter`, names ending in `.json` match. |
-| A map gives an error about a range request or HTTP status 403 | Can the NetCDF files be read? Try the URL from the reference file with `curl -r 0-99 -o /dev/null -w '%{http_code}\n' <url>`: it should print 206. |
+| A map gives `Unable to read from the object store`, for example with HTTP status 403 or 404 | The log of adaguc-server names the URL that failed. Can the NetCDF files be read? Try the URL from the reference file with `curl -r 0-99 -o /dev/null -w '%{http_code}\n' <url>`: it should print 206. |
 | Wrong values after a NetCDF file was replaced | Write and upload its reference file again. The offsets in a reference file are only valid for the file it was made from. |
 
 ## What next

@@ -24,6 +24,7 @@
  ******************************************************************************/
 
 #include "S3Credentials.h"
+#include "ObjectStoreUtils.h"
 #include "CDebugger.h"
 #include "CTString.h"
 #include "json.hpp"
@@ -62,11 +63,6 @@ namespace ObjectStore {
   static const time_t MANDATORY_REFRESH_SECONDS = 10 * 60;
   // After a failure the endpoint is not asked again for this long, so that every read does not wait for a timeout
   static const time_t RETRY_AFTER_FAILURE_SECONDS = 60;
-
-  static std::string getEnvironment(const char *name) {
-    const char *value = getenv(name);
-    return value == nullptr ? "" : value;
-  }
 
   bool parseContainerCredentials(const std::string &body, S3Credentials &credentials, time_t &expiration, std::string &error) {
     nlohmann::json json = nlohmann::json::parse(body, nullptr, false);
@@ -113,11 +109,6 @@ namespace ObjectStore {
     return CT::startsWith(host, "127.") || host == "localhost" || host == "[::1]" || host == "169.254.170.2" || host == "169.254.170.23" || host == "[fd00:ec2::23]";
   }
 
-  static size_t appendToString(char *data, size_t size, size_t count, void *destination) {
-    static_cast<std::string *>(destination)->append(data, size * count);
-    return size * count;
-  }
-
   /* The value of the Authorization header for the endpoint, or empty */
   static std::string getAuthorizationToken() {
     const std::string tokenFile = getEnvironment("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE");
@@ -133,11 +124,14 @@ namespace ObjectStore {
     return getEnvironment("AWS_CONTAINER_AUTHORIZATION_TOKEN");
   }
 
-  /* Fetches the credentials from the endpoint. Returns false with the problem logged. */
+  /*
+   * Fetches the credentials from the endpoint. Returns false with the problem logged as a warning: it is for the log, not
+   * for who did the request, and reading goes on without credentials.
+   */
   static bool fetchContainerCredentials(const std::string &url, S3Credentials &credentials, time_t &expiration) {
     CURL *curl = curl_easy_init();
     if (curl == nullptr) {
-      CDBError("Unable to initialize curl to fetch the container credentials");
+      CDBWarning("Unable to initialize curl to fetch the container credentials");
       return false;
     }
     std::string body;
@@ -164,16 +158,16 @@ namespace ObjectStore {
 
     // The URL is not logged: the relative URI of ECS identifies the credentials of the task
     if (result != CURLE_OK) {
-      CDBError("Unable to fetch the container credentials: %s", errorBuffer[0] != 0 ? errorBuffer : curl_easy_strerror(result));
+      CDBWarning("Unable to fetch the container credentials: %s", errorBuffer[0] != 0 ? errorBuffer : curl_easy_strerror(result));
       return false;
     }
     if (httpStatus != 200) {
-      CDBError("Unable to fetch the container credentials: HTTP status %ld", httpStatus);
+      CDBWarning("Unable to fetch the container credentials: HTTP status %ld", httpStatus);
       return false;
     }
     std::string error;
     if (!parseContainerCredentials(body, credentials, expiration, error)) {
-      CDBError("Unable to fetch the container credentials: %s", error.c_str());
+      CDBWarning("Unable to fetch the container credentials: %s", error.c_str());
       return false;
     }
     return true;

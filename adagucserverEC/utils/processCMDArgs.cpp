@@ -228,7 +228,8 @@ int processCMDArgs(int argc, char **argv, char **) {
     std::string fileInfo = CGetFileInfo::getLayersForFile(file.c_str());
     if (inspireDatasetCSW.empty() == false) {
       inspireDatasetCSW = CT::encodeXml(inspireDatasetCSW);
-      std::string inspireDatasetCSWXML = CT::printf("<!--header-->\n\n  <WMS>\n    <Inspire>\n      <DatasetCSW>%s</DatasetCSW>\n    </Inspire>\n  </WMS>", inspireDatasetCSW.c_str());
+      std::string inspireDatasetCSWXML =
+          CT::printf("<!--header-->\n\n  <WMS>\n    <Inspire>\n      <DatasetCSW>%s</DatasetCSW>\n    </Inspire>\n  </WMS>", inspireDatasetCSW.c_str());
       CT::replaceSelf(fileInfo, "<!--header-->", inspireDatasetCSWXML);
     }
     if (datasetPath.empty() == false) {

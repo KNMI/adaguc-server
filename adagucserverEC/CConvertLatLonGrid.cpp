@@ -74,8 +74,10 @@ bool CConvertLatLonGrid::checkIfIrregularLatLon(CDFObject *cdfObject) {
 
   if (lon1DVar != nullptr && lat1DVar != nullptr) {
     if (lat1DVar->dimensionlinks.size() == 1 && lon1DVar->dimensionlinks.size() == 1) {
-      lon1DVar->readData(CDF_DOUBLE);
-      lat1DVar->readData(CDF_DOUBLE);
+      // Reading can fail, for example for a file that is read over the network
+      if (lon1DVar->readData(CDF_DOUBLE) != 0 || lat1DVar->readData(CDF_DOUBLE) != 0 || lon1DVar->data == nullptr || lat1DVar->data == nullptr) {
+        return false;
+      }
       size_t width = lon1DVar->dimensionlinks[0]->getSize();
       size_t height = lat1DVar->dimensionlinks[0]->getSize();
 

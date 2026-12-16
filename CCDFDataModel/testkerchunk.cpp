@@ -292,8 +292,10 @@ static void logNothing(const char *) {}
 static int parse(const std::string &text, const std::string &location, Kerchunk::References &references, bool expectFailure = false) {
   std::string copy = text;
   if (expectFailure) setErrorFunction(logNothing);
+  setWarningFunction(logNothing);
   const int status = Kerchunk::parseReferences(copy, location, references);
   if (expectFailure) setErrorFunction(_printErrorStream);
+  setWarningFunction(_printWarningStream);
   return status;
 }
 
@@ -515,12 +517,31 @@ static int testByteRanges(const std::string &directory) {
     KERCHUNK_EXPECT(results[index] == expected, "range %lu of a file has %lu bytes, expected %lu", index, results[index].size(), expected.size());
   }
   setErrorFunction(logNothing);
+  setWarningFunction(logNothing);
   auto ignore = [](size_t, std::string &) {};
   KERCHUNK_EXPECT(ObjectStore::readByteRanges({{path, 4990, 11, ""}}, ignore) != 0, "a range beyond the end of a file is read");
   KERCHUNK_EXPECT(ObjectStore::readByteRanges({{path, 5001, 0, ""}}, ignore) != 0, "a range that starts beyond the end of a file is read");
   KERCHUNK_EXPECT(ObjectStore::readByteRanges({{path + ".missing", 0, 1, ""}}, ignore) != 0, "a file that does not exist is read");
   KERCHUNK_EXPECT(ObjectStore::readByteRanges({{directory, 0, 1, ""}}, ignore) != 0, "a directory is read");
+  // A file that is read whole is kept in memory, so it has a maximum size; a range of a large file is read. The file is
+  // sparse: it takes no space on disk.
+  const std::string largePath = directory + "testkerchunk_large.bin";
+  FILE *largeFile = fopen(largePath.c_str(), "wb");
+  const off_t largeSize = (off_t)513 * 1024 * 1024;
+  if (largeFile != nullptr && ftruncate(fileno(largeFile), largeSize) == 0) {
+    fclose(largeFile);
+    const std::vector<ObjectStore::ByteRange> whole = {{largePath, 0, 0, ""}}, end = {{largePath, (uint64_t)largeSize - 10, 10, ""}};
+    KERCHUNK_EXPECT(ObjectStore::readByteRanges(whole, ignore) != 0, "a file of 513 MB is read whole");
+    std::string part;
+    const int status = ObjectStore::readByteRanges(end, [&part](size_t, std::string &data) { part = data; });
+    KERCHUNK_EXPECT(status == 0 && part == std::string(10, 0), "a range of a file of 513 MB is not read");
+  } else {
+    if (largeFile != nullptr) fclose(largeFile);
+    CDBDebug("[NOTE] objectstore: unable to make a large file, the maximum size of a file that is read whole is not tested");
+  }
+  unlink(largePath.c_str());
   setErrorFunction(_printErrorStream);
+  setWarningFunction(_printWarningStream);
   unlink(path.c_str());
   if (failed == 0) {
     CDBDebug("[OK] objectstore: byte ranges");
@@ -595,8 +616,10 @@ static int testS3Credentials() {
   unsetenv("AWS_SECRET_ACCESS_KEY");
   setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://credentials.example.org/role", 1);
   setErrorFunction(logNothing);
+  setWarningFunction(logNothing);
   KERCHUNK_EXPECT(!ObjectStore::getS3Credentials().isSet(), "credentials are fetched over http from another host");
   setErrorFunction(_printErrorStream);
+  setWarningFunction(_printWarningStream);
   for (const char *name: names) unsetenv(name);
   for (const auto &value: saved) {
     setenv(value.first.c_str(), value.second, 1);
@@ -669,8 +692,10 @@ static int testDamagedReferences(const std::string &directory) {
       continue;
     }
     if (!item.readable) setErrorFunction(logNothing);
+  setWarningFunction(logNothing);
     const int status = variable->readData(CDF_FLOAT);
     setErrorFunction(_printErrorStream);
+  setWarningFunction(_printWarningStream);
     KERCHUNK_EXPECT((status == 0) == item.readable, "references with %s are %s", item.what, item.readable ? "not read" : "read");
     if (status == 0 && item.readable) {
       KERCHUNK_EXPECT(variable->getSize() == item.expected.size() && memcmp(variable->data, item.expected.data(), item.expected.size() * sizeof(float)) == 0, "references with %s give other data",
