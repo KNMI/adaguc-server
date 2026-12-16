@@ -281,6 +281,28 @@ class TestKerchunk:
                 # Ranges that lie close to each other are read with one request, and in a file this small most do
                 assert read < size
 
+    def test_kerchunk_chunks_are_fetched_once(self, bucket):
+        """
+        A chunk that was read is kept in memory for the rest of the request. The two layers read the same NetCDF file through
+        two locations of the same reference file, so the second gets the data from the cache: only its coordinates are
+        fetched again.
+        """
+        env = self.http_env(bucket)
+        bucket.supports_ranges = True
+        update_db(env, force_update=True)
+        time = TIMES_NETCDF4[0]
+
+        def netcdf_requests(layers):
+            bucket.requests.clear()
+            run(env, f"{GETMAP}&LAYERS={layers}&TIME={time}")
+            return [request for request in bucket.requests if request[0].endswith(".nc")]
+
+        one_layer = netcdf_requests("temperature_http")
+        two_layers = netcdf_requests("temperature_http,temperature_s3")
+        coordinates = 1
+        assert len(one_layer) > coordinates
+        assert len(two_layers) == len(one_layer) + coordinates
+
     def test_kerchunk_over_http_without_range_support(self, bucket):
         """A server that answers a range request with the whole file still gives the right image"""
         env = self.http_env(bucket)

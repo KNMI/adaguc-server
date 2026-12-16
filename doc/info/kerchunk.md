@@ -163,6 +163,10 @@ What is read
     reads as 0, where the NetCDF library gives its default fill value.
 -   Per request the reference file is read once and whole. Reference files are not cached between requests; with the
     reference files on disk, a request only reads from S3 what it needs of the NetCDF file.
+-   Within a request, chunks that were read are kept in memory, up to 64 MB per process, and not fetched and
+    decompressed again. This matters for a cube or time series over levels of a file chunked per vertical column, where
+    every level reads all chunks. The chunks are known by their file, offset and length, so two layers on the same
+    NetCDF file share them too. The cache is not kept between requests.
 -   A reference without offset and length is a whole file. What is read whole is kept in memory and can be at most
     512 MB; this also holds for the reference file itself, and for a file on a web server that does not do range
     requests. Chunks that are read with a range have no limit.

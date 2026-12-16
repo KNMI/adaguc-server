@@ -28,6 +28,7 @@
 #include "CDebugger.h"
 #include "CTString.h"
 #include "objectstore/ByteRangeReader.h"
+#include "kerchunk/KerchunkChunkCache.h"
 #include "kerchunk/KerchunkCodecs.h"
 #include "kerchunk/KerchunkReferences.h"
 
@@ -67,6 +68,8 @@ namespace Kerchunk {
     // A NetCDF variable char name(strings, length) that is read as strings, like the NetCDF reader does
     bool charsAsStrings = false;
     std::string unsupported; // Why the data cannot be read; empty when it can
+    // What decides how a chunk is decoded: the same bytes of a file decode the same with the same signature
+    std::string decodeSignature;
   };
 } // namespace Kerchunk
 
@@ -401,6 +404,7 @@ namespace {
 
     // An array that cannot be decoded is still a variable, with its attributes: reading its data gives the reason
     array->unsupported = Kerchunk::getDecodeSteps(getOrNull(zarray, "compressor"), filters, array->decodeSteps);
+    array->decodeSignature = getOrNull(zarray, "dtype").dump() + getOrNull(zarray, "chunks").dump() + getOrNull(zarray, "compressor").dump() + filters.dump();
     if (array->unsupported.empty() && array->kind != Kerchunk::Kind::VlenUtf8 && hasFilter(filters, Kerchunk::VLEN_UTF8)) {
       array->unsupported = "the vlen-utf8 filter is only supported with data type O";
     }
@@ -660,14 +664,23 @@ namespace {
     }
 
     std::string error;
-    // Decodes one chunk and copies its selected elements to the output
-    auto process = [&](const ChunkPart &part, std::string &data) {
-      if (!error.empty()) return;
+    // Decodes a chunk as it is stored: decompressed, and numbers in the byte order of this machine. Returns false with the error set.
+    auto decode = [&](const ChunkPart &part, std::string &data) {
       const std::string decodeError = Kerchunk::decodeChunk(array.decodeSteps, data, chunkBytes);
       if (!decodeError.empty()) {
         error = "chunk " + part.key + ": " + decodeError;
-        return;
+        return false;
       }
+      if (array.kind == Kerchunk::Kind::VlenUtf8) return true;
+      if (data.size() != chunkBytes) {
+        error = "chunk " + part.key + " has " + std::to_string(data.size()) + " bytes instead of " + std::to_string(chunkBytes);
+        return false;
+      }
+      if (array.swapBytes && array.kind == Kerchunk::Kind::Numeric) swapBytes(data, elementSize);
+      return true;
+    };
+    // Copies the selected elements of a decoded chunk to the output
+    auto copySelected = [&](const ChunkPart &part, const std::string &data) {
       if (array.kind == Kerchunk::Kind::VlenUtf8) {
         std::vector<std::string> elements;
         const std::string vlenError = Kerchunk::decodeVlenUtf8(data, elements);
@@ -680,19 +693,17 @@ namespace {
         });
         return;
       }
-      if (data.size() != chunkBytes) {
-        error = "chunk " + part.key + " has " + std::to_string(data.size()) + " bytes instead of " + std::to_string(chunkBytes);
-        return;
-      }
-      if (array.swapBytes && array.kind == Kerchunk::Kind::Numeric) swapBytes(data, elementSize);
       forEachRun(part, outStrides, chunkStrides, stride, [&](size_t chunkElement, size_t outElement, size_t numElements) {
         memcpy(output + outElement * elementSize, data.data() + chunkElement * elementSize, numElements * elementSize);
       });
     };
 
+    // Chunks that were read before, also for another variable or through another reference file, are not fetched again
+    Kerchunk::ChunkCache &cache = Kerchunk::getChunkCache();
     std::vector<ObjectStore::ByteRange> ranges;
     std::vector<size_t> partsOfRanges;
-    size_t numInline = 0, numMissing = 0;
+    std::vector<std::string> cacheKeys;
+    size_t numInline = 0, numMissing = 0, numCached = 0;
     for (size_t index = 0; index < parts.size() && error.empty(); index++) {
       ChunkPart &part = parts[index];
       // VirtualiZarr writes the one chunk of an array without dimensions without its number
@@ -700,14 +711,23 @@ namespace {
       const auto reference = references.chunks.find(part.key);
       if (reference != references.chunks.end()) {
         const Kerchunk::ReferencedFile &file = references.files[reference->second.file];
-        ranges.push_back({file.url, reference->second.offset, reference->second.length, file.s3Region});
+        const Kerchunk::ChunkReference &chunk = reference->second;
+        std::string cacheKey = array.decodeSignature + "\n" + file.url + "\n" + std::to_string(chunk.offset) + "\n" + std::to_string(chunk.length);
+        if (const auto cached = cache.get(cacheKey)) {
+          copySelected(part, *cached);
+          numCached++;
+          continue;
+        }
+        ranges.push_back({file.url, chunk.offset, chunk.length, file.s3Region});
         partsOfRanges.push_back(index);
+        cacheKeys.push_back(std::move(cacheKey));
         continue;
       }
       auto inlineChunk = references.inlineChunks.find(part.key);
       if (inlineChunk != references.inlineChunks.end()) {
+        // Already in memory, and small: not cached
         std::string data = inlineChunk->second; // A copy: the chunk may be read again
-        process(part, data);
+        if (decode(part, data)) copySelected(part, data);
         numInline++;
         continue;
       }
@@ -721,7 +741,12 @@ namespace {
 
     int status = 0;
     if (error.empty() && !ranges.empty()) {
-      status = ObjectStore::readByteRanges(ranges, [&](size_t index, std::string &data) { process(parts[partsOfRanges[index]], data); });
+      status = ObjectStore::readByteRanges(ranges, [&](size_t index, std::string &data) {
+        const ChunkPart &part = parts[partsOfRanges[index]];
+        if (!error.empty() || !decode(part, data)) return;
+        copySelected(part, data);
+        cache.put(cacheKeys[index], std::move(data));
+      });
     }
     if (status != 0 || !error.empty()) {
       return Kerchunk::logProblem(references.location, "variable [" + array.key + "] cannot be read" + (error.empty() ? "" : ": " + error));
@@ -731,7 +756,7 @@ namespace {
       for (size_t index = 0; index < strings->size(); index++) (*strings)[index] = fixedElementToString(array, fixedStrings.data() + index * elementSize);
     }
     if (CCDFKERCHUNKIO_DEBUG) {
-      CDBDebug("Read [%s]: %lu chunks read, %lu in the reference file, %lu not there", array.key.c_str(), ranges.size(), numInline, numMissing);
+      CDBDebug("Read [%s]: %lu chunks read, %lu from the cache, %lu in the reference file, %lu not there", array.key.c_str(), ranges.size(), numCached, numInline, numMissing);
     }
     return 0;
   }

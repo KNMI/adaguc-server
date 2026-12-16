@@ -41,6 +41,7 @@
 #include "CTime.h"
 #include "objectstore/S3Credentials.h"
 #include "objectstore/ByteRangeReader.h"
+#include "kerchunk/KerchunkChunkCache.h"
 #include "kerchunk/KerchunkCodecs.h"
 #include "kerchunk/KerchunkReferences.h"
 
@@ -640,6 +641,39 @@ static bool writeFile(const std::string &path, const std::string &content) {
   return ok;
 }
 
+static int testChunkCache() {
+  int failed = 0;
+  Kerchunk::ChunkCache cache(10);
+  cache.put("a", "1234");
+  cache.put("b", "5678");
+  KERCHUNK_EXPECT(cache.get("a") != nullptr && *cache.get("a") == "1234" && cache.getSize() == 8, "a chunk is not kept");
+  // "b" was used longest ago, so it goes first
+  cache.put("c", "90");
+  cache.put("d", "ab");
+  KERCHUNK_EXPECT(cache.get("b") == nullptr && cache.get("a") != nullptr && cache.get("d") != nullptr, "not the chunk that was used longest ago is removed");
+  KERCHUNK_EXPECT(cache.getSize() <= 10, "the cache has %lu bytes, more than 10", cache.getSize());
+  // A chunk that is kept again replaces the one with the same key
+  cache.put("a", "xy");
+  KERCHUNK_EXPECT(*cache.get("a") == "xy" && cache.getNumberOfChunks() == 3 && cache.getSize() == 6, "a chunk that is kept again is not replaced");
+  // A chunk larger than the cache is not kept, and does not remove the others
+  cache.put("e", "this is longer than ten bytes");
+  KERCHUNK_EXPECT(cache.get("e") == nullptr && cache.getNumberOfChunks() == 3, "a chunk larger than the cache is kept");
+  if (failed == 0) {
+    CDBDebug("[OK] kerchunk: chunk cache");
+  }
+  return failed;
+}
+
+/* Reads variable v of a reference file as floats; empty when it cannot be read */
+static std::vector<float> readFloats(const std::string &referencePath) {
+  CDFObject cdfObject;
+  CDFKerchunkReader reader;
+  cdfObject.attachCDFReader(&reader);
+  CDF::Variable *variable = cdfObject.open(referencePath.c_str()) == 0 ? cdfObject.getVariableNE("v") : nullptr;
+  if (variable == nullptr || variable->readData(CDF_FLOAT) != 0) return {};
+  return std::vector<float>((float *)variable->data, (float *)variable->data + variable->getSize());
+}
+
 /* Reference files that describe something else than their file has */
 static int testDamagedReferences(const std::string &directory) {
   int failed = 0;
@@ -722,6 +756,46 @@ static int testDamagedReferences(const std::string &directory) {
   return failed;
 }
 
+/* A chunk that was read is not read again: it comes from the cache, also through another reference file */
+static int testChunksAreReadOnce(const std::string &directory) {
+  int failed = 0;
+  const std::string dataPath = directory + "testkerchunk_cached.bin", referencePath = directory + "testkerchunk_cached.kerchunk.json";
+  std::string data;
+  for (int value = 10; value < 16; value++) {
+    const float number = (float)value;
+    data.append((const char *)&number, sizeof(number));
+  }
+  const std::string dtype = std::endian::native == std::endian::little ? "<f4" : ">f4";
+  auto makeReferences = [&](const std::string &chunks) {
+    return R"({".zgroup": "{\"zarr_format\":2}", "v/.zattrs": "{\"_ARRAY_DIMENSIONS\":[\"y\",\"x\"]}", "v/.zarray": "{\"shape\":[2,3],\"chunks\":[1,3],\"dtype\":\")" + dtype +
+           R"(\",\"fill_value\":null,\"order\":\"C\",\"filters\":null,\"compressor\":null,\"zarr_format\":2}", )" + chunks + "}";
+  };
+  if (!writeFile(dataPath, data) || !writeFile(referencePath, makeReferences(R"("v/0.0": ["testkerchunk_cached.bin", 0, 12], "v/1.0": ["testkerchunk_cached.bin", 12, 12])"))) {
+    CDBError("[FAILED] kerchunk: unable to write the files for the chunk cache");
+    return 1;
+  }
+  KERCHUNK_EXPECT(readFloats(referencePath) == std::vector<float>({10, 11, 12, 13, 14, 15}), "the chunks are not read");
+  // Without the file, the chunks come from the cache
+  unlink(dataPath.c_str());
+  KERCHUNK_EXPECT(readFloats(referencePath) == std::vector<float>({10, 11, 12, 13, 14, 15}), "the chunks are read again");
+  // The cache knows the chunks by where they are in the file, not by the reference file: a reference file that is written
+  // again with the same chunks in another order gets them from the cache too
+  writeFile(referencePath, makeReferences(R"("v/0.0": ["testkerchunk_cached.bin", 12, 12], "v/1.0": ["testkerchunk_cached.bin", 0, 12])"));
+  KERCHUNK_EXPECT(readFloats(referencePath) == std::vector<float>({13, 14, 15, 10, 11, 12}), "chunks in another order are not found in the cache");
+  // ... and a chunk that was not read before is read from the file, which is gone now
+  writeFile(referencePath, makeReferences(R"("v/0.0": ["testkerchunk_cached.bin", 4, 12], "v/1.0": ["testkerchunk_cached.bin", 12, 12])"));
+  setErrorFunction(logNothing);
+  setWarningFunction(logNothing);
+  KERCHUNK_EXPECT(readFloats(referencePath).empty(), "a chunk that was never read comes from the cache");
+  setErrorFunction(_printErrorStream);
+  setWarningFunction(_printWarningStream);
+  unlink(referencePath.c_str());
+  if (failed == 0) {
+    CDBDebug("[OK] kerchunk: chunks are read once");
+  }
+  return failed;
+}
+
 int main(int argc, char **argv) {
   int failed = 0;
   if (argc > 1) {
@@ -738,6 +812,7 @@ int main(int argc, char **argv) {
   failed += testLocations();
   failed += testReferenceFiles();
   failed += testCodecs();
+  failed += testChunkCache();
   failed += testS3Credentials();
 
   char temporary[] = "/tmp/testkerchunk_XXXXXX";
@@ -748,6 +823,7 @@ int main(int argc, char **argv) {
   const std::string temporaryDirectory = std::string(temporary) + "/";
   failed += testByteRanges(temporaryDirectory);
   failed += testDamagedReferences(temporaryDirectory);
+  failed += testChunksAreReadOnce(temporaryDirectory);
   rmdir(temporary);
 
   // The test data is in the data directory of the repository, which the Docker build does not have. It is written by
