@@ -27,7 +27,7 @@
 #include "CDFCopyData.h"
 #include "CDebugger.h"
 #include "CTString.h"
-#include "kerchunk/ByteRangeReader.h"
+#include "objectstore/ByteRangeReader.h"
 #include "kerchunk/KerchunkCodecs.h"
 #include "kerchunk/KerchunkReferences.h"
 
@@ -588,7 +588,7 @@ namespace {
 
   /**
    * Reads the selection of an array: numbers into numbers (elementSize bytes each, in the byte order of this machine), or
-   * strings into strings. The chunks that are not in the reference file itself are read together, see readByteRanges.
+   * strings into strings. The chunks that are not in the reference file itself are read together, see ObjectStore::readByteRanges.
    * @return 0 on success, otherwise nonzero with the error logged
    */
   int readSelection(const Kerchunk::References &references, const Kerchunk::Array &array, const std::vector<size_t> &start, const std::vector<size_t> &count, const std::vector<ptrdiff_t> &stride,
@@ -689,7 +689,7 @@ namespace {
       });
     };
 
-    std::vector<Kerchunk::ByteRange> ranges;
+    std::vector<ObjectStore::ByteRange> ranges;
     std::vector<size_t> partsOfRanges;
     size_t numInline = 0, numMissing = 0;
     for (size_t index = 0; index < parts.size() && error.empty(); index++) {
@@ -720,7 +720,7 @@ namespace {
 
     int status = 0;
     if (error.empty() && !ranges.empty()) {
-      status = Kerchunk::readByteRanges(ranges, [&](size_t index, std::string &data) { process(parts[partsOfRanges[index]], data); });
+      status = ObjectStore::readByteRanges(ranges, [&](size_t index, std::string &data) { process(parts[partsOfRanges[index]], data); });
     }
     if (status != 0 || !error.empty()) {
       CDBError("Unable to read variable [%s] through kerchunk references [%s]%s%s", array.key.c_str(), references.location.c_str(), error.empty() ? "" : ": ", error.c_str());
@@ -845,7 +845,7 @@ void CDFKerchunkReader::fetchCoordinates() {
   // Coordinate variables are small; what is larger is left to be read when it is asked for
   static const uint64_t MAX_BYTES_PER_VARIABLE = 1024 * 1024, MAX_BYTES = 8 * 1024 * 1024;
   coordinatesAreFetched = true;
-  std::vector<Kerchunk::ByteRange> ranges;
+  std::vector<ObjectStore::ByteRange> ranges;
   std::vector<std::string> keys;
   uint64_t total = 0;
   for (auto variable: cdfObject->variables) {
@@ -866,7 +866,7 @@ void CDFKerchunkReader::fetchCoordinates() {
   // With one there is nothing to gain: it is read when it is asked for
   if (ranges.size() < 2) return;
   std::vector<std::string> chunks(ranges.size());
-  if (Kerchunk::readByteRanges(ranges, [&chunks](size_t index, std::string &data) { chunks[index].swap(data); }) != 0) {
+  if (ObjectStore::readByteRanges(ranges, [&chunks](size_t index, std::string &data) { chunks[index].swap(data); }) != 0) {
     // Not fatal here: reading the variable itself gives the error
     return;
   }

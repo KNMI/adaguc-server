@@ -75,9 +75,9 @@ class runAdaguc:
         adagucenv["ADAGUC_ENABLELOGBUFFER"] = os.getenv("ADAGUC_ENABLELOGBUFFER", "TRUE")
         adagucenv["ADAGUC_TRACE_TIMINGS"] = os.getenv("ADAGUC_TRACE_TIMINGS", "FALSE")
         adagucenv["ADAGUC_STYLESHEET_ENABLE"] = os.getenv("ADAGUC_STYLESHEET_ENABLE", "FALSE")
-        # Optional setting of the reader of kerchunk references; without it adagucserver uses its default
-        if os.getenv("ADAGUC_KERCHUNK_MAX_CONNECTIONS"):
-            adagucenv["ADAGUC_KERCHUNK_MAX_CONNECTIONS"] = os.getenv("ADAGUC_KERCHUNK_MAX_CONNECTIONS")
+        # Optional setting for reading from object stores (kerchunk references); without it adagucserver uses its default
+        if os.getenv("ADAGUC_OBJECTSTORE_MAX_CONNECTIONS"):
+            adagucenv["ADAGUC_OBJECTSTORE_MAX_CONNECTIONS"] = os.getenv("ADAGUC_OBJECTSTORE_MAX_CONNECTIONS")
         ld_library_path = os.getenv("LD_LIBRARY_PATH")
         if ld_library_path:
             adagucenv["LD_LIBRARY_PATH"] = ld_library_path

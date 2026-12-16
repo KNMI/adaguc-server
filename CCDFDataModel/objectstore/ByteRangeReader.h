@@ -23,23 +23,23 @@
  *
  ******************************************************************************/
 
-#ifndef KERCHUNKBYTERANGEREADER_H
-#define KERCHUNKBYTERANGEREADER_H
+#ifndef OBJECTSTOREBYTERANGEREADER_H
+#define OBJECTSTOREBYTERANGEREADER_H
 
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
 
-namespace Kerchunk {
+namespace ObjectStore {
 
   /** A part of a file on disk or of an object over HTTP(S) */
   struct ByteRange {
     std::string url;     // http://... or https://..., otherwise a path on disk
     uint64_t offset = 0; // The first byte
     uint64_t length = 0; // The number of bytes; 0 for everything from offset to the end
-    // Not empty: an object on S3. The request is signed for this region when there are credentials, see getAwsCredentials
-    // in AwsCredentials.h. Without credentials it is not signed.
+    // Not empty: an object on S3. The request is signed for this region when there are credentials, see getS3Credentials
+    // in S3Credentials.h. Without credentials it is not signed.
     std::string s3Region;
   };
 
@@ -59,7 +59,7 @@ namespace Kerchunk {
    */
   int readByteRanges(const std::vector<ByteRange> &ranges, const ByteRangeCallback &callback);
 
-  /** The number of requests that are done at the same time: ADAGUC_KERCHUNK_MAX_CONNECTIONS, 16 when that is not set */
+  /** The number of requests that are done at the same time: ADAGUC_OBJECTSTORE_MAX_CONNECTIONS, 16 when that is not set */
   size_t getMaxConnections();
 
   /** The number of HTTP requests this process did, for tests and debug logging */
@@ -68,6 +68,6 @@ namespace Kerchunk {
   /** True for http:// and https:// */
   bool isHttpUrl(const std::string &url);
 
-} // namespace Kerchunk
+} // namespace ObjectStore
 
 #endif

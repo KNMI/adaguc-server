@@ -63,10 +63,10 @@ add_library(CCDFDataModel
     kerchunk/KerchunkReferences.cpp
     kerchunk/KerchunkCodecs.h
     kerchunk/KerchunkCodecs.cpp
-    kerchunk/ByteRangeReader.h
-    kerchunk/ByteRangeReader.cpp
-    kerchunk/AwsCredentials.h
-    kerchunk/AwsCredentials.cpp
+    objectstore/ByteRangeReader.h
+    objectstore/ByteRangeReader.cpp
+    objectstore/S3Credentials.h
+    objectstore/S3Credentials.cpp
 )
 
 target_include_directories(CCDFDataModel PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${LIBXML2_INCLUDE_DIR} ${HDF5_INCLUDE_DIR} ${PROJ_INCLUDE_DIR} ${CURL_INCLUDE_DIRS})

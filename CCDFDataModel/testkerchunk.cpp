@@ -39,8 +39,8 @@
 #include "CDebugger.h"
 #include "CTString.h"
 #include "CTime.h"
-#include "kerchunk/AwsCredentials.h"
-#include "kerchunk/ByteRangeReader.h"
+#include "objectstore/S3Credentials.h"
+#include "objectstore/ByteRangeReader.h"
 #include "kerchunk/KerchunkCodecs.h"
 #include "kerchunk/KerchunkReferences.h"
 
@@ -507,42 +507,42 @@ static int testByteRanges(const std::string &directory) {
   fclose(file);
 
   // Ranges in any order, overlapping, to the end, and the whole file
-  const std::vector<Kerchunk::ByteRange> ranges = {{path, 4000, 1000, ""}, {path, 0, 10, ""}, {path, 5, 10, ""}, {path, 4990, 0, ""}, {path, 0, 0, ""}, {path, 5000, 0, ""}};
+  const std::vector<ObjectStore::ByteRange> ranges = {{path, 4000, 1000, ""}, {path, 0, 10, ""}, {path, 5, 10, ""}, {path, 4990, 0, ""}, {path, 0, 0, ""}, {path, 5000, 0, ""}};
   std::vector<std::string> results(ranges.size(), "(not read)");
-  KERCHUNK_EXPECT(Kerchunk::readByteRanges(ranges, [&results](size_t index, std::string &data) { results[index] = data; }) == 0, "ranges of a file are not read");
+  KERCHUNK_EXPECT(ObjectStore::readByteRanges(ranges, [&results](size_t index, std::string &data) { results[index] = data; }) == 0, "ranges of a file are not read");
   for (size_t index = 0; index < ranges.size(); index++) {
     const std::string expected = content.substr(ranges[index].offset, ranges[index].length == 0 ? std::string::npos : ranges[index].length);
     KERCHUNK_EXPECT(results[index] == expected, "range %lu of a file has %lu bytes, expected %lu", index, results[index].size(), expected.size());
   }
   setErrorFunction(logNothing);
   auto ignore = [](size_t, std::string &) {};
-  KERCHUNK_EXPECT(Kerchunk::readByteRanges({{path, 4990, 11, ""}}, ignore) != 0, "a range beyond the end of a file is read");
-  KERCHUNK_EXPECT(Kerchunk::readByteRanges({{path, 5001, 0, ""}}, ignore) != 0, "a range that starts beyond the end of a file is read");
-  KERCHUNK_EXPECT(Kerchunk::readByteRanges({{path + ".missing", 0, 1, ""}}, ignore) != 0, "a file that does not exist is read");
-  KERCHUNK_EXPECT(Kerchunk::readByteRanges({{directory, 0, 1, ""}}, ignore) != 0, "a directory is read");
+  KERCHUNK_EXPECT(ObjectStore::readByteRanges({{path, 4990, 11, ""}}, ignore) != 0, "a range beyond the end of a file is read");
+  KERCHUNK_EXPECT(ObjectStore::readByteRanges({{path, 5001, 0, ""}}, ignore) != 0, "a range that starts beyond the end of a file is read");
+  KERCHUNK_EXPECT(ObjectStore::readByteRanges({{path + ".missing", 0, 1, ""}}, ignore) != 0, "a file that does not exist is read");
+  KERCHUNK_EXPECT(ObjectStore::readByteRanges({{directory, 0, 1, ""}}, ignore) != 0, "a directory is read");
   setErrorFunction(_printErrorStream);
   unlink(path.c_str());
   if (failed == 0) {
-    CDBDebug("[OK] kerchunk: byte ranges");
+    CDBDebug("[OK] objectstore: byte ranges");
   }
   return failed;
 }
 
-static int testAwsCredentials() {
+static int testS3Credentials() {
   int failed = 0;
-  Kerchunk::AwsCredentials credentials;
+  ObjectStore::S3Credentials credentials;
   time_t expiration = 0;
   std::string error;
 
   // The response of the ECS credentials endpoint
   const std::string response = R"({"RoleArn": "arn:aws:iam::123456789012:role/task", "AccessKeyId": "ASIAEXAMPLE", "SecretAccessKey": "secret",
                                    "Token": "token", "Expiration": "2026-12-16T15:30:45Z"})";
-  KERCHUNK_EXPECT(Kerchunk::parseContainerCredentials(response, credentials, expiration, error), "container credentials are not read: %s", error.c_str());
+  KERCHUNK_EXPECT(ObjectStore::parseContainerCredentials(response, credentials, expiration, error), "container credentials are not read: %s", error.c_str());
   KERCHUNK_EXPECT(credentials.accessKeyId == "ASIAEXAMPLE" && credentials.secretAccessKey == "secret" && credentials.sessionToken == "token", "container credentials are read wrong");
   // 2026-12-16T15:30:45Z
   KERCHUNK_EXPECT(expiration == 1797435045, "the expiration of container credentials is %ld, expected 1797435045", (long)expiration);
   // With fractions of seconds, as EKS Pod Identity gives it
-  KERCHUNK_EXPECT(Kerchunk::parseContainerCredentials(R"({"AccessKeyId": "a", "SecretAccessKey": "b", "Token": "c", "Expiration": "2026-12-16T15:30:45.123Z"})", credentials, expiration, error) &&
+  KERCHUNK_EXPECT(ObjectStore::parseContainerCredentials(R"({"AccessKeyId": "a", "SecretAccessKey": "b", "Token": "c", "Expiration": "2026-12-16T15:30:45.123Z"})", credentials, expiration, error) &&
                       expiration == 1797435045,
                   "an expiration with fractions of seconds is not read");
   const std::vector<std::string> invalidResponses = {
@@ -555,7 +555,7 @@ static int testAwsCredentials() {
       R"({"AccessKeyId": "a", "SecretAccessKey": "b", "Token": "c", "Expiration": "tomorrow"})",
   };
   for (const auto &invalid: invalidResponses) {
-    KERCHUNK_EXPECT(!Kerchunk::parseContainerCredentials(invalid, credentials, expiration, error), "the response [%s] is read as container credentials", invalid.c_str());
+    KERCHUNK_EXPECT(!ObjectStore::parseContainerCredentials(invalid, credentials, expiration, error), "the response [%s] is read as container credentials", invalid.c_str());
   }
 
   const std::vector<std::pair<std::string, bool>> urls = {
@@ -573,7 +573,7 @@ static int testAwsCredentials() {
       {"file:///etc/passwd", false},
   };
   for (const auto &url: urls) {
-    KERCHUNK_EXPECT(Kerchunk::isAllowedContainerCredentialsUrl(url.first) == url.second, "[%s] should %sbe allowed for container credentials", url.first.c_str(), url.second ? "" : "not ");
+    KERCHUNK_EXPECT(ObjectStore::isAllowedContainerCredentialsUrl(url.first) == url.second, "[%s] should %sbe allowed for container credentials", url.first.c_str(), url.second ? "" : "not ");
   }
 
   // Credentials in the environment come first, and the endpoint is then not asked
@@ -583,11 +583,11 @@ static int testAwsCredentials() {
     if (getenv(name) != nullptr) saved.push_back({name, strdup(getenv(name))});
     unsetenv(name);
   }
-  KERCHUNK_EXPECT(!Kerchunk::getAwsCredentials().isSet(), "there are credentials without any in the environment");
+  KERCHUNK_EXPECT(!ObjectStore::getS3Credentials().isSet(), "there are credentials without any in the environment");
   setenv("AWS_ACCESS_KEY_ID", "key", 1);
   setenv("AWS_SECRET_ACCESS_KEY", "secret", 1);
   setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://127.0.0.1:1/credentials", 1);
-  credentials = Kerchunk::getAwsCredentials();
+  credentials = ObjectStore::getS3Credentials();
   KERCHUNK_EXPECT(credentials.accessKeyId == "key" && credentials.secretAccessKey == "secret" && credentials.sessionToken.empty(), "the credentials in the environment are not used");
   KERCHUNK_EXPECT(credentials.method == "env", "the credentials in the environment come from [%s], expected [env]", credentials.method.c_str());
   // An endpoint over http on another host is not asked
@@ -595,7 +595,7 @@ static int testAwsCredentials() {
   unsetenv("AWS_SECRET_ACCESS_KEY");
   setenv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://credentials.example.org/role", 1);
   setErrorFunction(logNothing);
-  KERCHUNK_EXPECT(!Kerchunk::getAwsCredentials().isSet(), "credentials are fetched over http from another host");
+  KERCHUNK_EXPECT(!ObjectStore::getS3Credentials().isSet(), "credentials are fetched over http from another host");
   setErrorFunction(_printErrorStream);
   for (const char *name: names) unsetenv(name);
   for (const auto &value: saved) {
@@ -604,7 +604,7 @@ static int testAwsCredentials() {
   }
 
   if (failed == 0) {
-    CDBDebug("[OK] kerchunk: AWS credentials");
+    CDBDebug("[OK] objectstore: S3 credentials");
   }
   return failed;
 }
@@ -713,7 +713,7 @@ int main(int argc, char **argv) {
   failed += testLocations();
   failed += testReferenceFiles();
   failed += testCodecs();
-  failed += testAwsCredentials();
+  failed += testS3Credentials();
 
   char temporary[] = "/tmp/testkerchunk_XXXXXX";
   if (mkdtemp(temporary) == nullptr) {

@@ -24,7 +24,7 @@
  ******************************************************************************/
 
 #include "KerchunkReferences.h"
-#include "ByteRangeReader.h"
+#include "objectstore/ByteRangeReader.h"
 #include "CDebugger.h"
 #include "CTString.h"
 
@@ -169,7 +169,7 @@ namespace Kerchunk {
     if (base.s3Region.empty()) base.s3Region = "us-east-1";
 
     base.url = parsed.url;
-    if (isHttpUrl(base.url) && parsed.hasMode("s3")) {
+    if (ObjectStore::isHttpUrl(base.url) && parsed.hasMode("s3")) {
       // The reference file is on S3: its endpoint is where s3:// URLs in it are read from
       base.s3Endpoint = getOrigin(base.url);
       base.isS3 = true;
@@ -189,11 +189,11 @@ namespace Kerchunk {
       base.isS3 = true;
     } else if (CT::startsWith(base.url, "file://")) {
       base.url = base.url.substr(7);
-    } else if (hasScheme(base.url) && !isHttpUrl(base.url)) {
+    } else if (hasScheme(base.url) && !ObjectStore::isHttpUrl(base.url)) {
       base.problem = "only http, https, s3 and file locations are supported";
       return base;
     }
-    base.isRemote = isHttpUrl(base.url);
+    base.isRemote = ObjectStore::isHttpUrl(base.url);
     // Without the query string of a URL
     const std::string path = base.isRemote ? base.url.substr(0, base.url.find('?')) : base.url;
     const auto slash = path.rfind('/');
@@ -212,7 +212,7 @@ namespace Kerchunk {
       file.s3Region = base.s3Region;
       return "";
     }
-    if (isHttpUrl(target)) {
+    if (ObjectStore::isHttpUrl(target)) {
       file.url = target;
       // Only requests to the S3 endpoint are signed
       if (CT::startsWith(target, base.s3Endpoint + "/")) file.s3Region = base.s3Region;
@@ -387,11 +387,11 @@ namespace Kerchunk {
       CDBError("Unable to read kerchunk references [%s]: %s", location.c_str(), base.problem.c_str());
       return 1;
     }
-    ByteRange range;
+    ObjectStore::ByteRange range;
     range.url = base.url;
     if (base.isS3) range.s3Region = base.s3Region;
     std::string text;
-    if (readByteRanges({range}, [&text](size_t, std::string &data) { text.swap(data); }) != 0) {
+    if (ObjectStore::readByteRanges({range}, [&text](size_t, std::string &data) { text.swap(data); }) != 0) {
       CDBError("Unable to read kerchunk references [%s]", location.c_str());
       return 1;
     }

@@ -27,7 +27,7 @@
 #include "CDebugger.h"
 #include "CDirReader.h"
 #include "CTString.h"
-#include "kerchunk/AwsCredentials.h"
+#include "objectstore/S3Credentials.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -209,7 +209,7 @@ static std::string requestS3ObjectListPage(CURL *curl, const S3ObjectDirectory &
   return body;
 }
 
-/* A curl handle that signs its requests for the region of the location, when there are credentials (see getAwsCredentials) */
+/* A curl handle that signs its requests for the region of the location, when there are credentials (see ObjectStore::getS3Credentials) */
 struct S3ListCurl {
   CURL *curl = nullptr;
   curl_slist *headers = nullptr;
@@ -224,7 +224,7 @@ struct S3ListCurl {
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, S3_CONNECT_TIMEOUT_SECONDS);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, S3_REQUEST_TIMEOUT_SECONDS);
 
-    const Kerchunk::AwsCredentials credentials = Kerchunk::getAwsCredentials();
+    const ObjectStore::S3Credentials credentials = ObjectStore::getS3Credentials();
     if (credentials.isSet()) {
       // libcurl copies these strings
       curl_easy_setopt(curl, CURLOPT_AWS_SIGV4, ("aws:amz:" + getS3Region(fragment) + ":s3").c_str());

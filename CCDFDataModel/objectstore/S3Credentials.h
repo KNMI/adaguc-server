@@ -1,7 +1,7 @@
 /******************************************************************************
  *
  * Project:  Generic common data format
- * Purpose:  The AWS credentials that requests to S3 are signed with
+ * Purpose:  The credentials that requests to S3 are signed with
  * Author:   Maarten Plieger, plieger "at" knmi.nl
  * Date:     2026-12-16
  *
@@ -23,15 +23,15 @@
  *
  ******************************************************************************/
 
-#ifndef KERCHUNKAWSCREDENTIALS_H
-#define KERCHUNKAWSCREDENTIALS_H
+#ifndef OBJECTSTORES3CREDENTIALS_H
+#define OBJECTSTORES3CREDENTIALS_H
 
 #include <ctime>
 #include <string>
 
-namespace Kerchunk {
+namespace ObjectStore {
 
-  struct AwsCredentials {
+  struct S3Credentials {
     std::string accessKeyId;
     std::string secretAccessKey;
     std::string sessionToken; // Empty for long-term credentials
@@ -55,7 +55,7 @@ namespace Kerchunk {
    * cannot be reached, the credentials are not set and requests are not signed. A failure is logged, and the endpoint is
    * not asked again for a minute.
    */
-  AwsCredentials getAwsCredentials();
+  S3Credentials getS3Credentials();
 
   /**
    * Reads the response of the container credentials endpoint:
@@ -63,7 +63,7 @@ namespace Kerchunk {
    *
    * @return false, with the problem in error, when a field is missing or the expiration is not a time
    */
-  bool parseContainerCredentials(const std::string &body, AwsCredentials &credentials, time_t &expiration, std::string &error);
+  bool parseContainerCredentials(const std::string &body, S3Credentials &credentials, time_t &expiration, std::string &error);
 
   /**
    * True when credentials may be fetched from this URL, as the AWS SDKs decide for AWS_CONTAINER_CREDENTIALS_FULL_URI:
@@ -72,6 +72,6 @@ namespace Kerchunk {
    */
   bool isAllowedContainerCredentialsUrl(const std::string &url);
 
-} // namespace Kerchunk
+} // namespace ObjectStore
 
 #endif

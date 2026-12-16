@@ -155,7 +155,7 @@ What is read
     variables: numeric data types in either byte order, characters and strings, deflate (zlib), shuffle, zstd, blosc and
     checksums (fletcher32, which is not verified). A variable with another filter is listed, and reading it gives an
     error that names the filter.
--   Chunks are fetched with at most `ADAGUC_KERCHUNK_MAX_CONNECTIONS` requests at the same time (default 16). Chunks that
+-   Chunks are fetched with at most `ADAGUC_OBJECTSTORE_MAX_CONNECTIONS` requests at the same time (default 16). Chunks that
     lie next to each other in the file, or less than 64 kB apart, are fetched with one request.
 -   Missing data is what the `_FillValue` attribute says. kerchunk moves this attribute of the NetCDF file to the
     `fill_value` of the array; that is read back as `_FillValue`.

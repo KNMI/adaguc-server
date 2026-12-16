@@ -24,7 +24,7 @@
  ******************************************************************************/
 
 #include "ByteRangeReader.h"
-#include "AwsCredentials.h"
+#include "S3Credentials.h"
 #include "CDebugger.h"
 #include "CTString.h"
 
@@ -39,7 +39,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-namespace Kerchunk {
+namespace ObjectStore {
 
   static const long CONNECT_TIMEOUT_SECONDS = 10;
   static const long REQUEST_TIMEOUT_SECONDS = 120;
@@ -59,12 +59,12 @@ namespace Kerchunk {
 
   size_t getMaxConnections() {
     static const size_t maxConnections = [] {
-      const std::string value = getEnvironment("ADAGUC_KERCHUNK_MAX_CONNECTIONS");
+      const std::string value = getEnvironment("ADAGUC_OBJECTSTORE_MAX_CONNECTIONS");
       if (value.empty()) return DEFAULT_MAX_CONNECTIONS;
       char *end = nullptr;
       const long long parsed = strtoll(value.c_str(), &end, 10);
       if (end == value.c_str() || *end != 0 || parsed < 1) {
-        CDBWarning("Ignoring ADAGUC_KERCHUNK_MAX_CONNECTIONS=[%s], expected a whole number above 0", value.c_str());
+        CDBWarning("Ignoring ADAGUC_OBJECTSTORE_MAX_CONNECTIONS=[%s], expected a whole number above 0", value.c_str());
         return DEFAULT_MAX_CONNECTIONS;
       }
       return (size_t)parsed;
@@ -206,7 +206,7 @@ namespace Kerchunk {
     ~Transfer() { curl_slist_free_all(headers); }
   };
 
-  static void setOptions(Transfer &transfer, const AwsCredentials &credentials) {
+  static void setOptions(Transfer &transfer, const S3Credentials &credentials) {
     const Group &group = *transfer.group;
     CURL *curl = transfer.curl;
     curl_easy_setopt(curl, CURLOPT_URL, group.url.c_str());
@@ -275,7 +275,7 @@ namespace Kerchunk {
     // Only asked when something is on S3: the credentials can come from an endpoint
     bool onS3 = false;
     for (const Group &group: groups) onS3 = onS3 || !group.s3Region.empty();
-    const AwsCredentials credentials = onS3 ? getAwsCredentials() : AwsCredentials();
+    const S3Credentials credentials = onS3 ? getS3Credentials() : S3Credentials();
     const size_t maxActive = getMaxConnections();
     std::vector<std::unique_ptr<Transfer>> transfers(groups.size());
     size_t next = 0, active = 0;
@@ -386,4 +386,4 @@ namespace Kerchunk {
     return 0;
   }
 
-} // namespace Kerchunk
+} // namespace ObjectStore

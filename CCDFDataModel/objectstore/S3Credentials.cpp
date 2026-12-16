@@ -1,7 +1,7 @@
 /******************************************************************************
  *
  * Project:  Generic common data format
- * Purpose:  The AWS credentials that requests to S3 are signed with
+ * Purpose:  The credentials that requests to S3 are signed with
  * Author:   Maarten Plieger, plieger "at" knmi.nl
  * Date:     2026-12-16
  *
@@ -23,7 +23,7 @@
  *
  ******************************************************************************/
 
-#include "AwsCredentials.h"
+#include "S3Credentials.h"
 #include "CDebugger.h"
 #include "CTString.h"
 #include "json.hpp"
@@ -49,7 +49,7 @@
  * identity (EKS with IRSA), SSO, credential processes and the instance metadata of EC2 (iam-role).
  */
 
-namespace Kerchunk {
+namespace ObjectStore {
 
   // The host of the credentials endpoint of ECS, for AWS_CONTAINER_CREDENTIALS_RELATIVE_URI
   static const char *ECS_CREDENTIALS_HOST = "http://169.254.170.2";
@@ -68,7 +68,7 @@ namespace Kerchunk {
     return value == nullptr ? "" : value;
   }
 
-  bool parseContainerCredentials(const std::string &body, AwsCredentials &credentials, time_t &expiration, std::string &error) {
+  bool parseContainerCredentials(const std::string &body, S3Credentials &credentials, time_t &expiration, std::string &error) {
     nlohmann::json json = nlohmann::json::parse(body, nullptr, false);
     if (json.is_discarded() || !json.is_object()) {
       error = "the response is not a JSON object";
@@ -134,7 +134,7 @@ namespace Kerchunk {
   }
 
   /* Fetches the credentials from the endpoint. Returns false with the problem logged. */
-  static bool fetchContainerCredentials(const std::string &url, AwsCredentials &credentials, time_t &expiration) {
+  static bool fetchContainerCredentials(const std::string &url, S3Credentials &credentials, time_t &expiration) {
     CURL *curl = curl_easy_init();
     if (curl == nullptr) {
       CDBError("Unable to initialize curl to fetch the container credentials");
@@ -197,18 +197,18 @@ namespace Kerchunk {
   }
 
   /* Provider env: the credentials in the environment */
-  static AwsCredentials fromEnvironment() {
+  static S3Credentials fromEnvironment() {
     return {getEnvironment("AWS_ACCESS_KEY_ID"), getEnvironment("AWS_SECRET_ACCESS_KEY"), getEnvironment("AWS_SESSION_TOKEN"), "env"};
   }
 
   /* Provider container-role, AWS specific: the credentials of the role of the ECS task or EKS pod */
-  static AwsCredentials fromContainerRole() {
+  static S3Credentials fromContainerRole() {
     const std::string url = getContainerCredentialsUrl();
     if (url.empty()) return {};
 
     // Kept for the process. A forked process starts with the credentials of its parent, and fetches its own when they expire.
     static std::mutex mutex;
-    static AwsCredentials cached;
+    static S3Credentials cached;
     static time_t cachedExpiration = 0;
     static time_t lastFailure = 0;
     static std::string cachedUrl;
@@ -223,9 +223,9 @@ namespace Kerchunk {
     if (cached.isSet() && now < cachedExpiration - ADVISORY_REFRESH_SECONDS) return cached;
     // Fetching new credentials can fail; these can still be used for a while then
     const bool cachedUsable = cached.isSet() && now < cachedExpiration - MANDATORY_REFRESH_SECONDS;
-    if (lastFailure != 0 && now < lastFailure + RETRY_AFTER_FAILURE_SECONDS) return cachedUsable ? cached : AwsCredentials();
+    if (lastFailure != 0 && now < lastFailure + RETRY_AFTER_FAILURE_SECONDS) return cachedUsable ? cached : S3Credentials();
 
-    AwsCredentials fetched;
+    S3Credentials fetched;
     time_t expiration = 0;
     if (!fetchContainerCredentials(url, fetched, expiration)) {
       lastFailure = now;
@@ -242,7 +242,7 @@ namespace Kerchunk {
 
   struct CredentialProvider {
     const char *method;
-    AwsCredentials (*load)();
+    S3Credentials (*load)();
   };
 
   // The chain, in the order of botocore
@@ -261,9 +261,9 @@ namespace Kerchunk {
     CDBDebug("Found S3 credentials via [%s]", method.c_str());
   }
 
-  AwsCredentials getAwsCredentials() {
+  S3Credentials getS3Credentials() {
     for (const auto &provider: CREDENTIAL_PROVIDERS) {
-      AwsCredentials credentials = provider.load();
+      S3Credentials credentials = provider.load();
       if (credentials.isSet()) {
         logMethod(provider.method);
         return credentials;
@@ -272,4 +272,4 @@ namespace Kerchunk {
     return {};
   }
 
-} // namespace Kerchunk
+} // namespace ObjectStore

@@ -81,7 +81,7 @@ namespace Kerchunk {
   /** A file that references point to */
   struct ReferencedFile {
     std::string url;      // http(s) URL, or a path on disk
-    std::string s3Region; // Not empty: an object on S3, see ByteRange
+    std::string s3Region; // Not empty: an object on S3, see ObjectStore::ByteRange
   };
 
   /** Where a chunk is */
