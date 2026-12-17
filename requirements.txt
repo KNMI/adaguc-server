@@ -34,7 +34,7 @@ click==8.5.1
     #   -r requirements.in
     #   geomet
     #   uvicorn
-covjson-pydantic==0.5.0
+covjson-pydantic==0.9.0
     # via -r requirements.in
 defusedxml==0.7.1
     # via -r requirements.in
