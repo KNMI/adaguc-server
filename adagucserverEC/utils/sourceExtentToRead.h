@@ -6,8 +6,8 @@
 #include "Types/GeoParameters.h"
 
 /*
- * Reading only the part of a source grid that a request needs, instead of the whole grid. Used for WCS GetCoverage as NetCDF (and so
- * the EDR cube), for tile creation and for WMS GetMap.
+ * Reading only the part of a source grid that a request needs, instead of the whole grid. Used for WCS GetCoverage as NetCDF, and so
+ * for the EDR cube.
  */
 
 // The part of the source grid that the destination grid needs: left is its first column and bottom its first row, right is the column

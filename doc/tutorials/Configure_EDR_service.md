@@ -370,50 +370,6 @@ and latitudes, and the WKT of the `native` entry in `crs_details` tells how to c
 Generic CoverageJSON clients treat a `GeographicCRS` as plain longitude/latitude, so they draw a rotated pole grid in
 the wrong place. Use the WKT from `crs_details` to convert the coordinates.
 
-## Soundings: position or cube
-
-A sounding is all levels at one location, for one or more time steps. Both a position query and a cube query of one
-cell return it, with the same values:
-
-```text
-/edr/collections/edr.mycollection/position?coords=POINT(5.18 52.1)&parameter-name=my_temperature&z=*&datetime=2026-11-19T10:00:00Z/2026-11-19T12:00:00Z
-/edr/collections/edr.mycollection/cube?bbox=5.1795,52.0995,5.1805,52.1005&resolution-x=1&resolution-y=1&parameter-name=my_temperature&z=*&datetime=2026-11-19T10:00:00Z/2026-11-19T12:00:00Z
-```
-
-**Prefer a position query for soundings.** Both read only the cells that they need, but position is made for one
-location and is up to one and a half times as fast, see the table below.
-
-The two differ in these ways:
-
-- **Shape of the response:** position returns a coverage for every parameter and time step, a `VerticalProfile` with
-  the axes `z` and `t`. Cube returns one `Grid` coverage for every parameter, with the axes `t`, `z`, `y` and `x`.
-- **Without `datetime`:** position returns the default time step of the layer. Cube asks for all time steps, which can
-  be more than the `maxquerylimit` of the layer allows for all levels together: the cube then returns HTTP 400, and
-  the reason is in the log of the server only. Give a `datetime` with a cube query for a sounding.
-- **Without `z`:** both return all levels.
-
-A cube query of a part of the grid reads only that part of the files, with a few cells around it. Before, it read
-the whole grid for every time step and level, which made a cube of one cell with many levels take seconds.
-
-Measured on a model with 90 levels on a grid of 676 x 564 cells, in NetCDF files of one time step each, compressed in
-chunks of 60 x 60 cells with all 90 levels. One location, all 90 levels:
-
-| Query | 1 time step, 1 parameter | 22 time steps, 1 parameter | 22 time steps, 5 parameters |
-|---|---|---|---|
-| position | 0.07 s | 0.2 s | 0.45 s |
-| cube, EPSG:4326 or `crs=native` | 0.07 s | 0.27 s | 0.7 s |
-| cube before, reading the whole grid | 17 s | | |
-
-A cube query asks adaguc-server for its parameters together, in one request, when they have the same grid, time
-steps, levels and other dimensions: the files of a model, which hold all its parameters, are then opened once and
-not again for every parameter. Parameters that differ in those are asked for one after the other, as are the
-parameters of a layer with more than one variable (like wind components) and layers of the same variable (like the
-wind speed in two units). The parameters are returned in the order in which they were asked for.
-
-A cube of a larger area of such files still reads many chunks for every level. Set `ADAGUC_CHUNK_CACHE_MB` then, see
-[EnvironmentVariablesAndExitCodes.md](../EnvironmentVariablesAndExitCodes.md): without it a chunk that holds more
-than one level is decompressed again for every level.
-
 ## Trajectory queries
 
 Use `/trajectory` on a collection or instance with a 2D WKT `LINESTRING`:
