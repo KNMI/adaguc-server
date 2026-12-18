@@ -63,6 +63,10 @@ A directory on S3
 A URL with `s3` in the mode of which the path ends in a slash is a directory: adaguc-server lists the bucket and scans
 every reference file below it whose name matches the filter, like files in a directory on disk.
 
+The bucket is the first part of the path: `https://<endpoint>/<bucket>/<prefix>/`, on AWS for example
+`https://s3.eu-west-1.amazonaws.com/my-bucket/tg1/`. A URL with the bucket in the name of the host
+(`https://my-bucket.s3.eu-west-1.amazonaws.com/tg1/`) cannot be listed.
+
 -   The filter applies to the name of the object, for example `TG1_20250101.nc.kerchunk.json`. Without a filter the names
     ending in `.json` match.
 -   Each reference file is kept in the database under its own URL, for example
@@ -71,10 +75,49 @@ every reference file below it whose name matches the filter, like files in a dir
     again (the modification date in the listing changed) and removes the ones that are gone from the bucket. If the
     bucket cannot be listed the scan stops with an error and the database is left as it is.
 -   A single reference file is added without listing the bucket with `scan.sh -f '<URL of the reference file>'`. This is
-    the way to add files as they arrive when the bucket holds very many of them.
+    the way to add files as they arrive when the bucket holds very many of them. See
+    [Adding a single file](#adding-a-single-file) for what the URL has to be.
 -   A single URL that is not listed has no modification date: it is scanned once. Use `scan.sh -t` to index it again.
 -   Listing takes one request per 1000 objects below the prefix. Keeping the reference files under their own prefix,
     apart from the NetCDF files, halves that.
+
+### Adding a single file
+
+`scan.sh -f '<URL>'` adds one reference file to the layers that have its directory as `FilePath`. The URL has to be the
+one that a listing of the directory gives for the file, because that is how the file is known in the database:
+
+-   It starts with the URL of the directory, as it is in the `FilePath`, followed by the rest of the key of the object.
+-   The key is percent encoded: letters, digits and `-`, `_`, `.`, `~` and `/` stay as they are, every other byte is
+    written as `%` and two hexadecimal digits. A space is `%20`. In Python:
+    `urllib.parse.quote(key, safe="/-_.~")`.
+-   It ends with the fragment of the `FilePath`, the same one: `#mode=kerchunk,s3`.
+-   The name of the object matches the filter of the `FilePath`.
+
+For the directory `https://s3.example.com/knmi/tg1/#mode=kerchunk,s3` and the object
+`tg1/2025/TG1 20250101.nc.kerchunk.json` in the bucket `knmi` that is
+`https://s3.example.com/knmi/tg1/2025/TG1%2020250101.nc.kerchunk.json#mode=kerchunk,s3`.
+
+-   With `-d <dataset>` the file is scanned for that dataset. Without it adaguc-server looks in all dataset
+    configurations for layers that have the file in their directory. When none has, for example because the fragment
+    differs, nothing is scanned and `scan.sh` ends with exit code 64 (no matching datasets).
+-   `-x` (`scan.sh -xf`) removes a file on disk that no dataset has. For a URL nothing is removed, although `scan.sh`
+    says that the file is deleted and ends with exit code 68.
+
+### Retention
+
+adaguc-server cannot remove objects from S3. With a `retentionperiod` on the `FilePath` and the cleanup system on (see
+[FilePath](../configuration/FilePath.md)), a reference file that is older than the period is removed from the database
+only. For each one the log has `Unable to remove file from FS`; the scan itself succeeds.
+
+The object is still in the bucket. So the next scan that lists the bucket (`scan.sh -d <dataset>`) finds it as a new
+file: it is read and added again, and removed again by the cleanup. That takes a request per old object on every such
+scan. To prevent this, let the bucket remove old objects itself, with a lifecycle rule of about the retention period,
+for the reference files and for the NetCDF files. Files that are added with `scan.sh -f` are not found again.
+
+Without a `retentionperiod`, a scan of the dataset removes the files from the database that are gone from the bucket.
+Until that scan, a request for such a file gives an error.
+
+### Credentials and region
 
 Credentials are taken from the first of these that is there:
 
@@ -109,11 +152,20 @@ import json
 import kerchunk.hdf
 import kerchunk.netCDF3
 
+import kerchunk.utils
+
 url = "s3://knmi/tg1/TG1_20250101.nc"
 options = {"endpoint_url": "https://s3.example.com"}
 
-# NetCDF4. For NetCDF3: kerchunk.netCDF3.NetCDF3ToZarr(url, storage_options=options, inline_threshold=20000)
-references = kerchunk.hdf.SingleHdf5ToZarr(url, storage_options=options, inline_threshold=20000).translate()
+# NetCDF4
+references = kerchunk.hdf.SingleHdf5ToZarr(url, storage_options=options, inline_threshold=0, error="raise").translate()
+# Variables of less than 20000 bytes, like the coordinates and the time, go into the reference file
+references = kerchunk.utils.inline_array(references, threshold=20000, remote_options=options)
+references = kerchunk.utils.consolidate(references)
+
+# NetCDF3, instead of the three lines above
+# references = kerchunk.netCDF3.NetCDF3ToZarr(url, storage_options=options, inline_threshold=20000).translate()
+
 with open("TG1_20250101.nc.kerchunk.json", "w") as file:
     json.dump(references, file)
 ```
@@ -131,16 +183,33 @@ dataset = open_virtual_dataset("s3://knmi/tg1/TG1_20250101.nc", registry=registr
 dataset.vz.to_kerchunk("TG1_20250101.nc.kerchunk.json", format="json")
 ```
 
--   Put the coordinates and the time in the reference file. Arrays smaller than `inline_threshold` bytes are stored in the
-    reference file itself by kerchunk; VirtualiZarr does this for the coordinate variables. A scan then needs one request
-    per file, and a map request reads only the chunks of the data.
+-   Put the coordinates and the time in the reference file. A scan then needs one request per file, and a map request
+    reads only the chunks of the data. With kerchunk, `inline_array` stores the variables that are smaller than its
+    `threshold` in the reference file, as does the `inline_threshold` of `NetCDF3ToZarr`; VirtualiZarr does this for
+    the coordinate variables.
+-   Leave the `inline_threshold` of `SingleHdf5ToZarr` at 0 for NetCDF4 files. It is compared with each chunk, not with
+    the variable. A large variable with small chunks, like compressed chunks of 75 x 75 values, would be copied into the
+    reference file chunk by chunk, and the reference file gets larger than the NetCDF file.
+-   Use `error="raise"`. Without it kerchunk leaves out a variable that it cannot translate, like one compressed with
+    szip or lzf, with only a warning. A layer of that variable then has nothing to read.
 -   With VirtualiZarr, use `decode_times=False`. Otherwise the time values and their units are written as xarray decodes
     them, not as they are in the file.
 -   Write the reference file after the NetCDF file is complete, and write it again when the NetCDF file is replaced: the
     offsets in a reference file are only valid for the file it was made from.
--   kerchunk leaves out NetCDF4 variables that have checksums (fletcher32); VirtualiZarr writes them.
--   kerchunk compresses the small arrays it stores in reference files of NetCDF3 files with blosc. Reading these needs
-    adaguc-server built with the blosc library, which the Docker image is.
+-   kerchunk (0.2.10) cannot translate NetCDF4 variables that have checksums (fletcher32): it leaves them out, or fails
+    with `error="raise"`. VirtualiZarr writes them. adaguc-server reads such a variable when its reference file has:
+    -   `fletcher32` in the `filters` of the `.zarray`, at its place in the order in which the filters were applied.
+        The NetCDF library applies the checksum first:
+        `[{"id": "fletcher32"}, {"id": "shuffle", ...}, {"id": "zlib", ...}]`;
+    -   the whole chunk as its length, with the 4 bytes of the checksum.
+
+    To write these with kerchunk, its translator has to be extended to do the same. The checksum is not verified.
+-   The references can be made from a copy of the NetCDF file on disk, for the place where the file is on S3:
+    `SingleHdf5ToZarr(open(path, "rb"), url="s3://knmi/tg1/TG1_20250101.nc", ...)` writes that URL in the references.
+    `NetCDF3ToZarr` writes the path that it read: replace it in the references, the first of `[path, offset, length]`.
+    `inline_array` reads the variables that it stores from where the references point to.
+-   kerchunk compresses the arrays it stores in the reference file with blosc: those of `inline_array`, and those of
+    NetCDF3 files. Reading these needs adaguc-server built with the blosc library, which the Docker image is.
 
 Performance depends on the chunks of the NetCDF files, as the files are read as they are: a request fetches every chunk
 that it touches, whole. A NetCDF3 file has one chunk per variable, or one per time step for variables with an unlimited
