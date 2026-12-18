@@ -1,0 +1,21 @@
+#ifndef SOURCEEXTENTTOREAD_H
+#define SOURCEEXTENTTOREAD_H
+
+#include "CDataSource.h"
+#include "CImageWarper.h"
+#include "Types/GeoParameters.h"
+
+/*
+ * Reading only the part of a source grid that a request needs, instead of the whole grid. Used for WCS GetCoverage as NetCDF, and so
+ * for the EDR cube.
+ */
+
+// The part of the source grid that the destination grid needs: left is its first column and bottom its first row, right is the column
+// after its last one and top the row after its last one.
+// Returns false when the whole grid is needed, or when the part cannot be told. Call after the header of the data source is opened,
+// so that it has the size and bbox of the whole grid.
+// - worldRepeats: the destination grid reaches beyond the edge of the world, see getWorldShifts in CGenericDataWarper.h: the whole
+//   grid is needed.
+bool findSourceExtentToRead(CDataSource *dataSource, GeoParameters &destGeoParams, CImageWarper *warper, bool worldRepeats, i4box &extent);
+
+#endif

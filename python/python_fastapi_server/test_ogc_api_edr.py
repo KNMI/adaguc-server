@@ -7,7 +7,7 @@ from urllib.parse import urlencode, urlsplit
 import netCDF4
 import numpy as np
 import pytest
-from pyproj import CRS
+from pyproj import CRS, Transformer
 from adaguc.AdagucTestTools import AdagucTestTools
 from fastapi.testclient import TestClient
 
@@ -1614,6 +1614,43 @@ def test_cube_native_grid_resolution_orientation(client: TestClient, orientation
             if values[j, i] != row * 100 + column:
                 wrong.append(f"({x_value}, {y_value}) is cell {row * 100 + column}, value {values[j, i]:.0f}")
     assert not wrong, f"{len(wrong)} of {values.size} values are of another cell: {wrong[:5]}"
+
+
+@pytest.mark.parametrize("orientation", ["xasc_yasc", "xasc_ydesc", "xdesc_yasc", "xdesc_ydesc"])
+def test_cube_of_a_part_of_the_grid(client: TestClient, orientation):
+    """
+    A cube of a small part of the grid: adaguc-server then reads only that part of the file, not the whole grid. The
+    cells and their values are those of the grid, whatever the order in which x and y are stored. Every cell of these
+    files holds row * 100 + column, see data/datasets/native_grid_orientation.
+    """
+    url = f"/edr/collections/adaguc.tests.native_grid_orientation.{orientation}"
+    parameter = f"cell_{orientation}"
+    with netCDF4.Dataset(os.path.join(os.environ["ADAGUC_PATH"], "data", "datasets", "native_grid_orientation", f"{orientation}.nc")) as source:
+        grid_x, grid_y = np.sort(source.variables["x"][:]), np.sort(source.variables["y"][:])
+    columns, rows = list(range(9, 13)), list(range(15, 19))
+    assert len(grid_x) > 3 * len(columns) and len(grid_y) > 3 * len(rows)
+
+    # crs=native: a bbox inside 4 x 4 cells
+    bbox = (grid_x[columns[0]] - 0.05, grid_y[rows[0]] - 0.05, grid_x[columns[-1]] + 0.05, grid_y[rows[-1]] + 0.05)
+    resp = client.get(url + f"/cube?parameter-name={parameter}&crs=native&bbox=" + ",".join(repr(float(value)) for value in bbox))
+    assert resp.status_code == 200, resp.text
+    coverage = resp.json()
+    x, y = coverage["domain"]["axes"]["x"]["values"], coverage["domain"]["axes"]["y"]["values"]
+    assert sorted(x) == pytest.approx(grid_x[columns]) and sorted(y) == pytest.approx(grid_y[rows])
+    values = np.array(coverage["ranges"][parameter]["values"], dtype=float).reshape(len(y), len(x))
+    for j, y_value in enumerate(y):
+        for i, x_value in enumerate(x):
+            row, column = int(np.argmin(np.abs(grid_y - y_value))), int(np.argmin(np.abs(grid_x - x_value)))
+            assert values[j, i] == row * 100 + column
+
+    # EPSG:4326: one position, at the centre of a cell
+    collection = client.get(url).json()
+    native = next(d for d in collection["data_queries"]["cube"]["link"]["variables"]["crs_details"] if d["crs"] == "native")
+    row, column = 16, 10
+    lon, lat = Transformer.from_crs(CRS.from_wkt(native["wkt"]), "EPSG:4326", always_xy=True).transform(grid_x[column], grid_y[row])
+    resp = client.get(url + f"/cube?parameter-name={parameter}&bbox={lon - 0.001},{lat - 0.001},{lon + 0.001},{lat + 0.001}&resolution-x=1&resolution-y=1")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ranges"][parameter]["values"] == [row * 100 + column]
 
 
 @pytest.mark.parametrize("positions", ["0", "500"])

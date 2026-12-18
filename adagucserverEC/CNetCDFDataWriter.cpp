@@ -21,6 +21,7 @@
 #include "CCDFNetCDFIO.h"
 #include "CTime.h"
 #include <algorithm>
+#include "utils/sourceExtentToRead.h"
 
 static const bool CNetCDFDataWriter_DEBUG = false;
 
@@ -619,6 +620,8 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
     }
     GeoParameters sourceGeo;
 
+    // The world repeats in the destination grid, see getWorldShifts: the source grid is drawn there too, from another part of it
+    const bool worldRepeats = !getWorldShifts(warper, srvParam->geoParams.bbox).empty();
     bool usePixelExtent = false;
     bool optimizeExtentForTiles = false;
     if (dataSource->cfgLayer->TileSettings.size() == 1 && !dataSource->cfgLayer->TileSettings[0].attr.optimizeextent.empty()) {
@@ -666,10 +669,19 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       }
       if (extentStatistics.getNumSamples() == 0) return 1;
     } else {
+      // Only the part of the source grid that is needed, when that is less than the whole grid
+      i4box sourceExtent;
+      const bool readsSourceExtent = findSourceExtentToRead(dataSource, this->srvParam->geoParams, &warper, worldRepeats, sourceExtent);
       if (verbose) {
-        CDBDebug("Reading datafield");
+        CDBDebug("Reading datafield%s", readsSourceExtent ? " for the extent that is needed" : "");
       }
-      status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_ALL);
+      if (readsSourceExtent) {
+        int gridExtent[4];
+        sourceExtent.toArray(gridExtent);
+        status = reader.openExtent(dataSource, CNETCDFREADER_MODE_OPEN_EXTENT, gridExtent);
+      } else {
+        status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_ALL);
+      }
     }
     sourceGeo.width = dataSource->dWidth;
     sourceGeo.height = dataSource->dHeight;

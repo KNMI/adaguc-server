@@ -43,9 +43,10 @@ int gdwFindPixelExtent(int *PXExtentBasedOnSource, GeoParameters &sourceGeoParam
     return setExtent(-1, -1, -1, -1);
   }
 
-  // Positions spread over the bbox of the destination grid
-  const int intervalsX = std::min(destGeoParams.width, SAMPLE_INTERVALS);
-  const int intervalsY = std::min(destGeoParams.height, SAMPLE_INTERVALS);
+  // Positions spread over the bbox of the destination grid. At least two intervals, also for one pixel: the bend is known at the
+  // positions between two others only, and it is what tells that the date line of a grid of the world lies between two positions.
+  const int intervalsX = std::clamp(destGeoParams.width, 2, SAMPLE_INTERVALS);
+  const int intervalsY = std::clamp(destGeoParams.height, 2, SAMPLE_INTERVALS);
   const int columns = intervalsX + 1, rows = intervalsY + 1;
   const size_t count = size_t(columns) * rows;
   std::vector<double> x(count), y(count);

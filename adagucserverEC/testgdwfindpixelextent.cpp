@@ -8,6 +8,7 @@
 #include "Types/GeoParameters.h"
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 // CHECK_EQUAL prints the values with StringFrom
@@ -228,6 +229,20 @@ TEST(gdwFindPixelExtent, withAPositionWithoutAPlace) {
 // Mercator from 170 degrees east to 170 degrees west: both ends of a grid of the world are used
 TEST(gdwFindPixelExtent, mercatorAcrossTheDateLine) {
   CHECK_EQUAL(std::string(""), holdsTheCellsThatAreUsed(findExtent(WORLD, {MERCATOR, 18924313, 4000000, 21150702, 6000000, 400, 360})));
+}
+
+// One pixel, one column or one row around the north pole that has the date line in it: both ends of a grid of the world lie under
+// it, and the columns in between do not
+TEST(gdwFindPixelExtent, onePixelAcrossTheDateLine) {
+  // The date line runs from the bottom to the top of this bbox
+  for (const auto &[width, height] : {std::pair{1, 1}, std::pair{1, 8}}) {
+    CHECK_EQUAL(std::string(""), holdsTheCellsThatAreUsed(findExtent(WORLD, {POLAR_STEREOGRAPHIC, -1400000, 2500000, 1600000, 3500000, width, height})));
+  }
+  // And from the left to the right of this one, in a projection that is turned a quarter
+  const char *turned = "+proj=stere +lat_0=90 +lon_0=90 +lat_ts=60 +a=6378137 +b=6356752 +x_0=0 +y_0=0";
+  for (const auto &[width, height] : {std::pair{1, 1}, std::pair{8, 1}}) {
+    CHECK_EQUAL(std::string(""), holdsTheCellsThatAreUsed(findExtent(WORLD, {turned, 2500000, -1400000, 3500000, 1600000, width, height})));
+  }
 }
 
 // Longitudes above 180 degrees for a grid around the north pole: 170 east to 170 west there too
