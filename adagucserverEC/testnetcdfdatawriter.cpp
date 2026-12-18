@@ -459,8 +459,7 @@ TEST(CNetCDFDataWriter, timeAndLevelValuesAreWhereTheDimensionsSay) {
   }
 }
 
-// The same for a few cells of the grid, of which only a part is read then. The first time step and level in a file find that part;
-// the next ones in the same file read the same part, without opening the header for the whole grid again.
+// The same for a few cells of the grid, of which only a part is read then
 TEST(CNetCDFDataWriter, timeAndLevelValuesOfAPartOfTheGrid) {
   struct Part {
     int firstColumn, firstRow, columns, rows;

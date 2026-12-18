@@ -1,17 +1,15 @@
-#include <cmath>
 #include "sourceExtentToRead.h"
 #include "CCDFVariable.h"
 #include "CCDFObject.h"
 #include "CCDFNetCDFIO.h"
 #include "GenericDataWarper/gdwFindPixelExtent.h"
-#include "utils/projectionUtils.h"
 
 // The part of the source grid that the destination grid needs: left is its first column and bottom its first row, right is the column
 // after its last one and top the row after its last one.
 // Reading only that part makes a request for a small area much faster, like the one cell of a sounding: without it the whole grid is
 // read for every time step and level. Returns false when the whole grid is needed, or when the part cannot be told.
 // Call after the header of the data source is opened, so that it has the size and bbox of the whole grid.
-bool findSourceExtentToRead(CDataSource *dataSource, GeoParameters &destGeoParams, CImageWarper *warper, bool worldRepeats, int extraCells, i4box &extent) {
+bool findSourceExtentToRead(CDataSource *dataSource, GeoParameters &destGeoParams, CImageWarper *warper, bool worldRepeats, i4box &extent) {
   // The source grid is also drawn in the parts of the destination grid beyond the edge of the world, see getWorldShifts in
   // CGenericDataWarper.h: another part of it
   if (worldRepeats) return false;
@@ -45,21 +43,6 @@ bool findSourceExtentToRead(CDataSource *dataSource, GeoParameters &destGeoParam
   extent = pixelExtent;
   // All -1 when no position of the destination grid has a place in the source grid; empty when the destination grid lies next to it
   if (extent.left < 0 || extent.bottom < 0 || extent.right <= extent.left || extent.top <= extent.bottom) return false;
-  // More cells around the part, for what is drawn from the cells around a cell
-  if (extraCells > 0) {
-    extent = i4box{.left = extent.left - extraCells, .bottom = extent.bottom - extraCells, .right = extent.right + extraCells, .top = extent.top + extraCells};
-    extent.clip({.left = 0, .bottom = 0, .right = dataSource->dWidth, .top = dataSource->dHeight});
-  }
-  // A grid around the whole world has its last column next to its first one, and what is drawn between those two needs both. A part
-  // that reaches one of them, without being the whole width, would miss the other: then the whole width is read.
-  bool reachesFirstOrLastColumn = extent.left <= 0 || extent.right >= dataSource->dWidth;
-  if (reachesFirstOrLastColumn) {
-    bool canGoAroundTheWorld = isMercatorProjection(sourceGeo.crs) || (isLonLatProjection(sourceGeo.crs) && std::fabs(sourceGeo.bbox.right - sourceGeo.bbox.left) > 359.0);
-    if (canGoAroundTheWorld) {
-      extent.left = 0;
-      extent.right = dataSource->dWidth;
-    }
-  }
   i4point span = extent.span();
   long cells = long(span.x) * long(span.y);
   return cells < long(dataSource->dWidth) * long(dataSource->dHeight);

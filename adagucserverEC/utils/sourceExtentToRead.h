@@ -16,7 +16,6 @@
 // so that it has the size and bbox of the whole grid.
 // - worldRepeats: the destination grid reaches beyond the edge of the world, see getWorldShifts in CGenericDataWarper.h: the whole
 //   grid is needed.
-// - extraCells: cells to add at each side, for what is drawn from the cells around a cell, like a smoothing filter.
-bool findSourceExtentToRead(CDataSource *dataSource, GeoParameters &destGeoParams, CImageWarper *warper, bool worldRepeats, int extraCells, i4box &extent);
+bool findSourceExtentToRead(CDataSource *dataSource, GeoParameters &destGeoParams, CImageWarper *warper, bool worldRepeats, i4box &extent);
 
 #endif
