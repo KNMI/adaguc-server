@@ -18,7 +18,7 @@ from covjson_pydantic.domain import Domain, ValuesAxis
 from covjson_pydantic.observed_property import (
     ObservedProperty as CovJsonObservedProperty,
 )
-from covjson_pydantic.parameter import Parameter, Parameters
+from covjson_pydantic.parameter import Parameter
 from covjson_pydantic.reference_system import (
     ReferenceSystem,
     ReferenceSystemConnectionObject,
@@ -213,7 +213,7 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
                     id=f"coverage_{(len(covjson_list)+1)}-{time_step}",
                     domain=time_step_domain,
                     ranges=step_ranges,
-                    parameters=Parameters(**parameters),
+                    parameters=parameters,
                 )
                 covjson_list.append(covjson)
             continue
@@ -234,7 +234,7 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
                 }
             domain = Domain(domainType=domain_type, axes=axes, referencing=referencing, **custom)
             covjson_list.append(
-                Coverage(id=f"coverage_{len(covjson_list) + 1}", domain=domain, ranges=step_ranges, parameters=Parameters(**parameters))
+                Coverage(id=f"coverage_{len(covjson_list) + 1}", domain=domain, ranges=step_ranges, parameters=parameters)
             )
 
     if len(covjson_list) == 1:

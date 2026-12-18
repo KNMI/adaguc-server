@@ -11,7 +11,6 @@ KNMI
 from __future__ import annotations
 import logging
 import time
-from covjson_pydantic.parameter import Parameters
 from typing_extensions import Annotated
 
 from covjson_pydantic.coverage import Coverage, CoverageCollection
@@ -195,14 +194,14 @@ async def get_coll_inst_cube(
         if coveragejson is not None:
             coveragejsons.extend(coveragejson)
             for covjson in coveragejson:
-                parameters = parameters | covjson.parameters.model_dump()
+                parameters = parameters | covjson.parameters.root
 
     if len(coveragejsons) == 0:
         raise exc_failed_call(f"cube call failed for parameters {','.join(parameter_names)} [{status}]")
     if len(coveragejsons) == 1:
         return create_coveragejson_response(coveragejsons[0], response=response)
 
-    return create_coveragejson_response(CoverageCollection(coverages=coveragejsons, parameters=Parameters(**parameters)), response=response)
+    return create_coveragejson_response(CoverageCollection(coverages=coveragejsons, parameters=parameters), response=response)
 
 
 def get_cellsize_query(bbox: str, resolution_x: float, resolution_y: float) -> dict:

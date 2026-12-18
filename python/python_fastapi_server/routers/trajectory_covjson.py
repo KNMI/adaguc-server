@@ -1,8 +1,4 @@
-"""CoverageJSON Section encoding for native trajectory samples.
-
-covjson-pydantic 0.5 supports tuple axes but does not yet define Section.
-Keep the additional domain model local to this endpoint.
-"""
+"""CoverageJSON Section encoding for native trajectory samples."""
 
 from __future__ import annotations
 
@@ -15,7 +11,7 @@ from covjson_pydantic.coverage import Coverage, CoverageCollection
 from covjson_pydantic.domain import Axes, Domain, ValuesAxis
 from covjson_pydantic.ndarray import NdArrayFloat
 from covjson_pydantic.observed_property import ObservedProperty
-from covjson_pydantic.parameter import Parameter, Parameters
+from covjson_pydantic.parameter import Parameter
 from covjson_pydantic.reference_system import ReferenceSystem, ReferenceSystemConnectionObject
 from covjson_pydantic.unit import Symbol, Unit
 
@@ -83,8 +79,7 @@ def sections_from_response(data: list[dict[str, Any]], metadata: dict[str, Any],
             observedProperty=ObservedProperty(id=md["observed_property_id"], label={"en": md["observed_property_label"]}),
             unit=Unit(symbol=Symbol(value=md["parameter_unit"], type=SYMBOL_TYPE_URL)),
         )
-        parameters = {}
-        parameters[layer_name] = parameter
+        parameters = {layer_name: parameter}
         referencing = [
             ReferenceSystemConnectionObject(
                 coordinates=["x", "y"],
@@ -113,7 +108,7 @@ def sections_from_response(data: list[dict[str, Any]], metadata: dict[str, Any],
                         referencing=referencing,
                         **custom,
                     ),
-                    parameters=Parameters(**parameters),
+                    parameters=parameters,
                     ranges={layer_name: NdArrayFloat(axisNames=["z", "composite"], shape=[len(levels), len(composite)], values=values)},
                 )
             )
@@ -126,5 +121,5 @@ def sections_from_response(data: list[dict[str, Any]], metadata: dict[str, Any],
 
     return CoverageCollection(
         coverages=coverages,
-        parameters=Parameters({name: p for coverage in coverages for name, p in coverage.parameters.model_dump().items()}),
+        parameters={name: p for coverage in coverages for name, p in coverage.parameters.root.items()},
     )
