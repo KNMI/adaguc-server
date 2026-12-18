@@ -1,17 +1,28 @@
 #ifndef CNetCDFDataWriter_H
 #define CNetCDFDataWriter_H
 
+#include <vector>
+#include <map>
+#include <string>
 #include "CGenericDataWarper.h"
 #include "CIBaseDataWriterInterface.h"
 #include "CCDFObject.h"
 #include "CDataSource.h"
 #include "CServerParams.h"
+#include "Types/GeoParameters.h"
 
 #define CNetCDFDataWriter_NEAREST 0
 #define CNetCDFDataWriter_AVG_RGB 1
 class CNetCDFDataWriter : public CBaseDataWriterInterface {
 private:
   std::string JSONdata;
+
+  // The part of the source grid that the previous step of a data source read, and the file it was in: see addData
+  struct ExtentOfFile {
+    std::string fileName;
+    i4box extent;
+  };
+  std::map<CDataSource *, ExtentOfFile> extentOfPreviousStep;
 
   class Settings {
   public:

@@ -21,6 +21,8 @@
 #include "CCDFNetCDFIO.h"
 #include "CTime.h"
 #include <algorithm>
+#include "utils/sourceExtentToRead.h"
+#include <vector>
 
 static const bool CNetCDFDataWriter_DEBUG = false;
 
@@ -602,7 +604,14 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
     if (verbose) {
       CDBDebug("Reading file %s", dataSource->getFileName().c_str());
     }
-    status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_HEADER);
+    // A step in the same file as the previous one, like the next level, has the same grid and needs the same part of it. That part
+    // is read at once: opening the header first, to find the part again, takes most of the time of a request for a few cells of
+    // many levels.
+    auto previousStep = extentOfPreviousStep.find(dataSource);
+    const bool samePartAsPreviousStep = previousStep != extentOfPreviousStep.end() && previousStep->second.fileName == dataSource->getFileName();
+    if (!samePartAsPreviousStep) {
+      status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_HEADER);
+    }
 
     CImageWarper warper;
     dataSource->srvParams = this->srvParam;
@@ -619,7 +628,10 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
     }
     GeoParameters sourceGeo;
 
+    // The world repeats in the destination grid, see getWorldShifts: the source grid is drawn there too, from another part of it
+    const bool worldRepeats = !getWorldShifts(warper, srvParam->geoParams.bbox).empty();
     bool usePixelExtent = false;
+    bool readsSourceExtent = false; // Only a part of the source grid is read, see findSourceExtentToRead
     bool optimizeExtentForTiles = false;
     if (dataSource->cfgLayer->TileSettings.size() == 1 && !dataSource->cfgLayer->TileSettings[0].attr.optimizeextent.empty()) {
       if (dataSource->cfgLayer->TileSettings[0].attr.optimizeextent == "true") {
@@ -666,10 +678,24 @@ int CNetCDFDataWriter::addData(std::vector<CDataSource *> &dataSources) {
       }
       if (extentStatistics.getNumSamples() == 0) return 1;
     } else {
-      if (verbose) {
-        CDBDebug("Reading datafield");
+      i4box sourceExtent;
+      if (samePartAsPreviousStep) {
+        sourceExtent = previousStep->second.extent;
+        readsSourceExtent = true;
+      } else {
+        readsSourceExtent = findSourceExtentToRead(dataSource, this->srvParam->geoParams, &warper, worldRepeats, 0, sourceExtent);
       }
-      status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_ALL);
+      if (verbose) {
+        CDBDebug("Reading datafield%s", readsSourceExtent ? " for the extent that is needed" : "");
+      }
+      if (readsSourceExtent) {
+        extentOfPreviousStep[dataSource] = {.fileName = dataSource->getFileName(), .extent = sourceExtent};
+        int gridExtent[4];
+        sourceExtent.toArray(gridExtent);
+        status = reader.openExtent(dataSource, CNETCDFREADER_MODE_OPEN_EXTENT, gridExtent);
+      } else {
+        status = reader.open(dataSource, CNETCDFREADER_MODE_OPEN_ALL);
+      }
     }
     sourceGeo.width = dataSource->dWidth;
     sourceGeo.height = dataSource->dHeight;
