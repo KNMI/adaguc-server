@@ -67,7 +67,10 @@ namespace Kerchunk {
     mutable std::mutex mutex;
   };
 
-  /** The cache of this process: 64 MB, for all reference files together */
+  /** The size in bytes of the cache of this process: what ADAGUC_CHUNK_CACHE_MB says (see chunkCacheSize.h), 64 MB without it */
+  size_t getChunkCacheSize();
+
+  /** The cache of this process, for all reference files together. It gets its size when it is first used. */
   ChunkCache &getChunkCache();
 
 } // namespace Kerchunk

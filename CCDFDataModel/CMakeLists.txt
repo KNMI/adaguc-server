@@ -58,6 +58,8 @@ add_library(CCDFDataModel
     utils.cpp
     cdfVariableCache.h
     cdfVariableCache.cpp
+    chunkCacheSize.h
+    chunkCacheSize.cpp
     CCDFKerchunkIO.h
     CCDFKerchunkIO.cpp
     kerchunk/KerchunkReferences.h

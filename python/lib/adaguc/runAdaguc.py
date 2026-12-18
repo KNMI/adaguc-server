@@ -78,6 +78,9 @@ class runAdaguc:
         # Optional setting for reading from object stores (kerchunk references); without it adagucserver uses its default
         if os.getenv("ADAGUC_OBJECTSTORE_MAX_CONNECTIONS"):
             adagucenv["ADAGUC_OBJECTSTORE_MAX_CONNECTIONS"] = os.getenv("ADAGUC_OBJECTSTORE_MAX_CONNECTIONS")
+        # Optional: without it the NetCDF library keeps its default chunk cache
+        if os.getenv("ADAGUC_CHUNK_CACHE_MB"):
+            adagucenv["ADAGUC_CHUNK_CACHE_MB"] = os.getenv("ADAGUC_CHUNK_CACHE_MB")
         ld_library_path = os.getenv("LD_LIBRARY_PATH")
         if ld_library_path:
             adagucenv["LD_LIBRARY_PATH"] = ld_library_path

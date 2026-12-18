@@ -26,6 +26,7 @@
 #include "CCDFNetCDFIO.h"
 #include "CStopWatch.h"
 #include "CDFCopyData.h"
+#include "chunkCacheSize.h"
 #include <cstring>
 #include "traceTimings/traceTimings.h"
 
@@ -35,6 +36,29 @@
 static const bool CCDFNETCDFIO_DEBUG = false;
 static const bool CCDFNETCDFIO_DEBUG_OPEN = false;
 static const bool CCDFNETCDFWRITER_DEBUG = false;
+
+/**
+ * Sets the size of the HDF5 chunk cache for the files opened from here on, when asked with ADAGUC_CHUNK_CACHE_MB.
+ *
+ * Reading part of a compressed variable decompresses every chunk it touches, and the decompressed chunks are kept in
+ * this cache, per variable. When one read touches more chunks than fit, every following read decompresses them again.
+ * For example, a model level of a file chunked per vertical column (1 x 90 x 60 x 60) touches every chunk of the
+ * variable: a request for 22 levels then decompresses the whole variable 22 times, instead of once.
+ *
+ * Without the environment variable (see chunkCacheSize.h) nothing is changed. The number of slots and the preemption of the
+ * library are kept.
+ */
+static void _setChunkReadCache() {
+  size_t requestedSize = getChunkCacheSizeFromEnvironment();
+  if (requestedSize == 0) return;
+  size_t size = 0, numElements = 0;
+  float preemption = 0;
+  int status = nc_get_chunk_cache(&size, &numElements, &preemption);
+  if (status == NC_NOERR && size != requestedSize) status = nc_set_chunk_cache(requestedSize, numElements, preemption);
+  if (status != NC_NOERR) {
+    CDBWarning("Unable to set the NetCDF chunk cache to %zu bytes: %s", requestedSize, nc_strerror(status));
+  }
+}
 
 CDFNetCDFReader::CDFNetCDFReader() : CDFReader() {
   if (CCDFNETCDFIO_DEBUG) {
@@ -58,6 +82,7 @@ int CDFNetCDFReader::_readVariableData(CDF::Variable *var, CDFType type, size_t 
     if (CCDFNETCDFIO_DEBUG_OPEN) {
       CDBDebug("NC_OPEN re-opening %s for %s", fileName.c_str(), var->name.c_str());
     }
+    _setChunkReadCache();
     traceTimingsSpanStart(TraceTimingType::FSNCOPEN);
     status = nc_open(fileName.c_str(), NC_NOWRITE, &root_id);
     traceTimingsSpanEnd(TraceTimingType::FSNCOPEN);
@@ -707,6 +732,7 @@ int CDFNetCDFReader::open(const char *fileName) {
     CDBDebug("NC_OPEN opening %s", fileName);
   }
 
+  _setChunkReadCache();
   traceTimingsSpanStart(TraceTimingType::FSNCOPEN);
   status = nc_open(fileName, NC_NOWRITE, &root_id);
   traceTimingsSpanEnd(TraceTimingType::FSNCOPEN);

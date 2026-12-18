@@ -39,6 +39,7 @@
 #include "CDebugger.h"
 #include "CTString.h"
 #include "CTime.h"
+#include "chunkCacheSize.h"
 #include "objectstore/S3Credentials.h"
 #include "objectstore/ByteRangeReader.h"
 #include "kerchunk/KerchunkChunkCache.h"
@@ -664,6 +665,42 @@ static int testChunkCache() {
   return failed;
 }
 
+/* The size of the chunk cache follows ADAGUC_CHUNK_CACHE_MB, the setting it shares with the NetCDF reader */
+static int testChunkCacheSize() {
+  int failed = 0;
+  const size_t megabyte = 1024 * 1024;
+  const char *name = "ADAGUC_CHUNK_CACHE_MB";
+  const char *set = getenv(name);
+  const std::string before = set == nullptr ? "" : set;
+
+  unsetenv(name);
+  KERCHUNK_EXPECT(getChunkCacheSizeFromEnvironment() == 0, "a size is given without %s", name);
+  KERCHUNK_EXPECT(Kerchunk::getChunkCacheSize() == 64 * megabyte, "the cache has %lu bytes without %s, expected 64 MB", Kerchunk::getChunkCacheSize(), name);
+
+  setenv(name, "128", 1);
+  KERCHUNK_EXPECT(getChunkCacheSizeFromEnvironment() == 128 * megabyte, "%s=128 gives %lu bytes", name, getChunkCacheSizeFromEnvironment());
+  KERCHUNK_EXPECT(Kerchunk::getChunkCacheSize() == 128 * megabyte, "the cache has %lu bytes with %s=128", Kerchunk::getChunkCacheSize(), name);
+
+  // What is not a whole number above 0 is ignored, with a warning: the default is kept
+  setWarningFunction(logNothing);
+  for (const char *value: {"", "0", "-1", "+5", " 5", "5 ", "1.5", "64MB", "many", "99999999999999999999999999"}) {
+    setenv(name, value, 1);
+    KERCHUNK_EXPECT(getChunkCacheSizeFromEnvironment() == 0, "%s=[%s] gives %lu bytes, expected it to be ignored", name, value, getChunkCacheSizeFromEnvironment());
+    KERCHUNK_EXPECT(Kerchunk::getChunkCacheSize() == 64 * megabyte, "the cache has %lu bytes with %s=[%s], expected 64 MB", Kerchunk::getChunkCacheSize(), name, value);
+  }
+  setWarningFunction(_printWarningStream);
+
+  if (set == nullptr) {
+    unsetenv(name);
+  } else {
+    setenv(name, before.c_str(), 1);
+  }
+  if (failed == 0) {
+    CDBDebug("[OK] kerchunk: size of the chunk cache");
+  }
+  return failed;
+}
+
 /* Reads variable v of a reference file as floats; empty when it cannot be read */
 static std::vector<float> readFloats(const std::string &referencePath) {
   CDFObject cdfObject;
@@ -813,6 +850,7 @@ int main(int argc, char **argv) {
   failed += testReferenceFiles();
   failed += testCodecs();
   failed += testChunkCache();
+  failed += testChunkCacheSize();
   failed += testS3Credentials();
 
   char temporary[] = "/tmp/testkerchunk_XXXXXX";

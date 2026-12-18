@@ -24,10 +24,11 @@
  ******************************************************************************/
 
 #include "KerchunkChunkCache.h"
+#include "chunkCacheSize.h"
 
 namespace Kerchunk {
 
-  static const size_t CHUNK_CACHE_BYTES = 64 * 1024 * 1024;
+  static const size_t DEFAULT_CHUNK_CACHE_BYTES = 64 * 1024 * 1024;
 
   ChunkCache::ChunkCache(size_t maxBytes) : maxBytes(maxBytes) {}
 
@@ -68,8 +69,13 @@ namespace Kerchunk {
     return entries.size();
   }
 
+  size_t getChunkCacheSize() {
+    const size_t asked = getChunkCacheSizeFromEnvironment();
+    return asked != 0 ? asked : DEFAULT_CHUNK_CACHE_BYTES;
+  }
+
   ChunkCache &getChunkCache() {
-    static ChunkCache cache(CHUNK_CACHE_BYTES);
+    static ChunkCache cache(getChunkCacheSize());
     return cache;
   }
 
