@@ -18,6 +18,7 @@ To be able to compile adaguc-server you need to have the required dependencies i
 - [Dependencies for Ubuntu18](./developing/scripts/ubuntu_18_install_dependencies.md)
 - [Dependencies for Ubuntu20](./developing/scripts/ubuntu_20_install_dependencies.md)
 - [Dependencies for Ubuntu22](./developing/scripts/ubuntu_22_install_dependencies.md)
+- [Dependencies for Ubuntu24](./developing/scripts/ubuntu_24_install_dependencies.md)
 - [Dependencies for Mac](./developing/scripts/mac_install_dependencies.md)
 
 ## 2. Setting up the postgresql server
@@ -28,6 +29,7 @@ We provide several scripts to setup postgresql on your machine:
 - [Postgres for Ubuntu18](./developing/scripts/ubuntu_18_setup_postgres.md)
 - [Postgres for Ubuntu20](./developing/scripts/ubuntu_20_setup_postgres.md)
 - [Postgres for Ubuntu22](./developing/scripts/ubuntu_22_setup_postgres.md)
+- [Postgres for Ubuntu24](./developing/scripts/ubuntu_24_setup_postgres.md)
 
 Or alternatively, run a postgresql database using docker:
 ```shell
@@ -88,6 +90,8 @@ export ADAGUC_FORK_ENABLE=TRUE
 export ADAGUC_STYLESHEET_ENABLE=TRUE
 export ADAGUC_CHUNK_CACHE_MB=128 # Optional: a larger NetCDF chunk cache, see EnvironmentVariablesAndExitCodes.md
 ```
+
+Alternatively, add these values to your `.bashrc` or `.zshrc` file.
 
 # 4. compile adaguc server binaries
 

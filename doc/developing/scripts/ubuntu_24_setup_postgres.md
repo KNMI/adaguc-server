@@ -1,4 +1,4 @@
-# Instructions on how to setup postgres server for adaguc on Ubuntu 22
+# Instructions on how to setup postgres server for adaguc on Ubuntu 24
 
 [Back to Developing](../../Developing.md)
 
