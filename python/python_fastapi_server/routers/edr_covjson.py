@@ -107,7 +107,7 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
             continue
 
         layer_metadata = metadata[layer_name]
-        custom_name = None
+        custom_names = set()
         vertical_name = None
         reference_time_name = None
         for param_dim in layer_metadata["dims"].values():
@@ -116,7 +116,7 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
             if param_dim["type"] == "dimtype_vertical":
                 vertical_name = param_dim["serviceName"]
             elif param_dim["type"] == "dimtype_custom" or param_dim["serviceName"] != "reference_time":
-                custom_name = param_dim["serviceName"]
+                custom_names.add(param_dim["serviceName"])
             else:
                 reference_time_name = param_dim["serviceName"]
 
@@ -130,10 +130,10 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
         if vertical_steps:
             vertical_steps = [numeric_vertical_coordinate(level) for level in vertical_steps]
 
-        custom_dim_values = []
-        if custom_name:
-            custom_dim_values = dims.get(custom_name)
-            custom_dim_values = try_numeric(custom_dim_values)
+        # Every combination of the values of the custom dimensions (like risk_profile and time_window) becomes its own
+        # coverage, in the nesting order of the GetPointValue response.
+        custom_dim_names = [name for name in dims if name in custom_names]
+        custom_combinations = list(itertools.product(*(try_numeric(dims[name]) for name in custom_dim_names))) if custom_dim_names else []
 
         if reference_time_name:
             reference_time_value = dims.get(reference_time_name)[0]
@@ -217,11 +217,11 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
             continue
 
         step_len = math.prod(shape)
-        for index, custom_dim_value in enumerate(custom_dim_values or [None]):
+        for index, custom_dim_values in enumerate(custom_combinations or [None]):
             custom = {}
             step_ranges = ranges
-            if custom_dim_values:
-                custom = {f"custom:{custom_name}": custom_dim_value}
+            if custom_combinations:
+                custom = {f"custom:{name}": value for name, value in zip(custom_dim_names, custom_dim_values)}
                 if reference_time_name is not None:
                     custom[f"custom:{reference_time_name}"] = reference_time_value
                 step_ranges = {
