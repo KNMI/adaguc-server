@@ -54,7 +54,7 @@ location_list = [
 ]
 
 
-SYMBOL_TYPE_URL = "http://www.opengis.net/def/uom/UCUM"
+SYMBOL_TYPE_URL = "http://www.opengis.net/def/uom/UCUM/"
 
 
 DATETIME_ISO8601_FMT = "%Y-%m-%dT%H:%M:%SZ"

@@ -110,7 +110,7 @@
       "unit": {
         "symbol": {
           "value": "testunits",
-          "type": "http://www.opengis.net/def/uom/UCUM"
+          "type": "http://www.opengis.net/def/uom/UCUM/"
         }
       }
     }

@@ -194,7 +194,7 @@ async def get_coll_inst_cube(
         if coveragejson is not None:
             coveragejsons.extend(coveragejson)
             for covjson in coveragejson:
-                parameters = parameters | covjson.parameters
+                parameters = parameters | covjson.parameters.root
 
     if len(coveragejsons) == 0:
         raise exc_failed_call(f"cube call failed for parameters {','.join(parameter_names)} [{status}]")

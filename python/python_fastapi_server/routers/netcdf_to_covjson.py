@@ -18,7 +18,7 @@ from covjson_pydantic.domain import Domain
 from covjson_pydantic.domain import DomainType
 from covjson_pydantic.domain import ValuesAxis
 from covjson_pydantic.ndarray import NdArrayFloat
-from covjson_pydantic.ndarray import TiledNdArrayFloat
+from covjson_pydantic.ndarray import TiledNdArray
 from covjson_pydantic.observed_property import ObservedProperty
 from covjson_pydantic.parameter import Parameter
 from covjson_pydantic.reference_system import ReferenceSystem
@@ -198,8 +198,8 @@ def netcdf_to_covjson(
     """
 
     axes: dict[str, ValuesAxis[AwareDatetime] | ValuesAxis[str] | ValuesAxis[float]] = {}
-    ranges: dict[str, NdArrayFloat | TiledNdArrayFloat | AnyUrl] = {}
-    parameters: dict[str, Parameter] = {}
+    ranges: dict[str, NdArrayFloat | TiledNdArray | AnyUrl] = {}
+    parameters = dict()
 
     # float ta(time, height, y, x) ;
     netcdfdimname_to_covdimname = {"x": "x", "y": "y", "time": "t"}

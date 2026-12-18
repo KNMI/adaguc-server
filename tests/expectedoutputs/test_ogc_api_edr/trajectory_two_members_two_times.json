@@ -104,7 +104,7 @@
           "unit": {
             "symbol": {
               "value": "C",
-              "type": "http://www.opengis.net/def/uom/UCUM"
+              "type": "http://www.opengis.net/def/uom/UCUM/"
             }
           }
         }
@@ -235,7 +235,7 @@
           "unit": {
             "symbol": {
               "value": "C",
-              "type": "http://www.opengis.net/def/uom/UCUM"
+              "type": "http://www.opengis.net/def/uom/UCUM/"
             }
           }
         }
@@ -280,7 +280,7 @@
       "unit": {
         "symbol": {
           "value": "C",
-          "type": "http://www.opengis.net/def/uom/UCUM"
+          "type": "http://www.opengis.net/def/uom/UCUM/"
         }
       }
     }

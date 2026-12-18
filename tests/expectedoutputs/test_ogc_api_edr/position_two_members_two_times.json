@@ -54,7 +54,7 @@
           "type": "Parameter",
           "id": "mymemberdata",
           "label": {
-            "en:": "mydata"
+            "en": "mydata"
           },
           "observedProperty": {
             "id": "https://vocab.nerc.ac.uk/standard_name/mydata",
@@ -65,7 +65,7 @@
           "unit": {
             "symbol": {
               "value": "testunits",
-              "type": "http://www.opengis.net/def/uom/UCUM"
+              "type": "http://www.opengis.net/def/uom/UCUM/"
             }
           }
         }
@@ -140,7 +140,7 @@
           "type": "Parameter",
           "id": "mymemberdata",
           "label": {
-            "en:": "mydata"
+            "en": "mydata"
           },
           "observedProperty": {
             "id": "https://vocab.nerc.ac.uk/standard_name/mydata",
@@ -151,7 +151,7 @@
           "unit": {
             "symbol": {
               "value": "testunits",
-              "type": "http://www.opengis.net/def/uom/UCUM"
+              "type": "http://www.opengis.net/def/uom/UCUM/"
             }
           }
         }
