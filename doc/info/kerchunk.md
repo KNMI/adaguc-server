@@ -141,9 +141,102 @@ reference file names.
 Writing reference files
 -----------------------
 
-Reference files are written with [kerchunk](https://fsspec.github.io/kerchunk/) or with
-[VirtualiZarr](https://virtualizarr.readthedocs.io/), one per NetCDF file. Only the header of the NetCDF file is read for
-this.
+Reference files are written one per NetCDF file: with `anydump`, the command line tool of adaguc-server, or with
+[kerchunk](https://fsspec.github.io/kerchunk/) or [VirtualiZarr](https://virtualizarr.readthedocs.io/) in Python. Only
+the header of the NetCDF file is read for this, and the small variables that go into the reference file.
+
+### With anydump
+
+`anydump -kerchunk` writes the reference file of a NetCDF3 or NetCDF4 file that is on disk, on a web server or on S3.
+`anydump` is built with adaguc-server (`bin/anydump`) and is in the Docker image
+(`/adaguc/adaguc-server-master/bin/anydump`); it needs no Python.
+
+```bash
+# For a NetCDF file that adaguc-server reads from disk
+anydump -kerchunk -o /data/adaguc-data/tg1/TG1_20250101.nc.kerchunk.json /data/adaguc-data/tg1/TG1_20250101.nc
+
+# For a NetCDF file on S3
+anydump -kerchunk -o TG1_20250101.nc.kerchunk.json s3://knmi/tg1/TG1_20250101.nc
+
+# For a NetCDF file on a web server or in a public bucket
+anydump -kerchunk -o TG1_20250101.nc.kerchunk.json https://data.example.org/tg1/TG1_20250101.nc
+
+# From a copy on disk of a NetCDF file that adaguc-server reads from S3
+anydump -kerchunk -location s3://knmi/tg1/TG1_20250101.nc -o TG1_20250101.nc.kerchunk.json TG1_20250101.nc
+```
+
+The NetCDF file is the last argument:
+
+| NetCDF file | Where it is read from |
+| -------- | ------- |
+| A path | Disk |
+| `https://<host>/<path>` or `http://...` | A web server or a public bucket, without credentials |
+| `s3://<bucket>/<key>` | S3, at the endpoint in `AWS_ENDPOINT_URL_S3` or `AWS_ENDPOINT_URL`, and without those at AWS |
+| `https://<host>/<bucket>/<key>#mode=s3` | S3, at the endpoint in the URL |
+
+The requests to S3 are signed with the credentials and for the region that adaguc-server reads with, see
+[Credentials and region](#credentials-and-region). So in a container with a task role nothing has to be set, and
+`#mode=s3&aws.region=eu-west-1` gives the region in the URL.
+
+| Option | What it does |
+| -------- | ------- |
+| `-kerchunk` | Write kerchunk references |
+| `-location <location>` | Where the NetCDF file is read from when the references are used: a URL like `s3://knmi/tg1/TG1_20250101.nc` or `https://...`, or a path. A relative path is relative to the reference file, see [Configuration](#configuration). Default: where the NetCDF file is now, so its absolute path or its URL |
+| `-inline <bytes>` | Variables that take less than this many bytes in the NetCDF file are stored in the reference file. Default 20000; 0 stores none |
+| `-o <reference file>` | The file to write, on disk. It appears when it is complete, so a scan never reads half a file. Default: the standard output |
+
+It ends with exit code 0, or with 1 and the reason on the standard error; then no file is written.
+
+How the reference file is made:
+
+-   A NetCDF4 file is read with the HDF5 library: the groups, dimensions, variables and attributes as the NetCDF
+    library shows them, where the chunks are, and with which filters they were written. Of a NetCDF3 file all of this
+    is in its header. The data is not read, so this takes a fraction of a second, also for a large file.
+-   A variable is stored in the reference file when all its chunks together are small, with the bytes that it has in
+    the NetCDF file. So the coordinates and the time are stored, and the small chunks of a large variable are not.
+    Nothing is compressed again: reading these does not need blosc.
+-   What cannot be pointed to is always stored in the reference file: strings of any length, and data that HDF5 keeps
+    in the header of a dataset (compact storage).
+-   NetCDF4 variables with checksums (fletcher32) are written, with the filters in the order of the file.
+-   Chunks that were never written to a NetCDF4 file are not in the reference file. They read as the `_FillValue`, and
+    for a variable without one as the default fill value of the NetCDF library, like the NetCDF library reads them.
+-   A HDF5 file that was not written by the NetCDF library gets the dimensions that the NetCDF library makes for it:
+    `phony_dim_0`, `phony_dim_1` and so on, one for every length in a group.
+-   The file is written like kerchunk writes it, so other readers of kerchunk references can use it. Every reference
+    is on its own line.
+
+How a file that is not on disk is read:
+
+-   With range requests, for the headers and for the small variables that go into the reference file. The NetCDF file
+    is not downloaded, and the server has to do range requests, which S3 does.
+-   The file is read in blocks of 32 kB, which are kept. The first request reads 128 kB, which usually has the header
+    of a NetCDF3 file, and of a NetCDF4 file everything but the index of the chunks. A read that goes on where the
+    previous one ended reads twice as much as that one, up to 1 MB.
+-   A NetCDF4 variable with many chunks has an index of its chunks that is spread over the file, in pieces of a few
+    kB. When a piece of it lists others, those are read at the same time, with up to
+    `ADAGUC_OBJECTSTORE_MAX_CONNECTIONS` requests (default 16).
+-   For example, a NetCDF4 file of 227 MB with 5252 chunks takes 113 requests that read 4.9 MB together. With 30 ms
+    per request, on a test server, that took 0.75 seconds; with the pieces of the index read one after the other it
+    took 8.7 seconds.
+
+What it does not do:
+
+-   It refuses a file with a variable that it cannot describe, and names the variable: one of a user-defined type
+    (compound, enum, opaque, variable length), one with texts of a fixed length of more than one character, one with a
+    filter other than deflate, shuffle, fletcher32, zstd and blosc (like szip), and one with its data in another file.
+-   It writes the reference file to disk, not to S3. Copy the reference files to the bucket yourself, after the NetCDF
+    files are there, and add them with a scan: see [A directory on S3](#a-directory-on-s3).
+
+To check a reference file:
+
+-   `anydump -h <reference file>` shows its dimensions, variables and attributes as adaguc-server reads them, and
+    `anydump -v <variable> <reference file>` the values of a variable, which reads from where the references point to.
+    The name of the file has to end in `.kerchunk.json`.
+-   `bin/CCDFDataModel/testkerchunk <NetCDF file> <reference file>`, in a build of adaguc-server, reads every variable
+    through the references and with the NetCDF library, and tells what differs. The NetCDF file has to be on disk for
+    this.
+
+### With kerchunk or VirtualiZarr
 
 With kerchunk:
 
@@ -203,7 +296,8 @@ dataset.vz.to_kerchunk("TG1_20250101.nc.kerchunk.json", format="json")
         `[{"id": "fletcher32"}, {"id": "shuffle", ...}, {"id": "zlib", ...}]`;
     -   the whole chunk as its length, with the 4 bytes of the checksum.
 
-    To write these with kerchunk, its translator has to be extended to do the same. The checksum is not verified.
+    `anydump -kerchunk` writes them like this. To write these with kerchunk, its translator has to be extended to do
+    the same. The checksum is not verified.
 -   The references can be made from a copy of the NetCDF file on disk, for the place where the file is on S3:
     `SingleHdf5ToZarr(open(path, "rb"), url="s3://knmi/tg1/TG1_20250101.nc", ...)` writes that URL in the references.
     `NetCDF3ToZarr` writes the path that it read: replace it in the references, the first of `[path, offset, length]`.
@@ -516,7 +610,9 @@ on the same machine. Over a network the fetching takes longer; the number of req
 | Range requests, in parallel | `CCDFDataModel/objectstore/ByteRangeReader.cpp` |
 | S3 credentials and signing | `CCDFDataModel/objectstore/S3Credentials.cpp`, `ObjectStoreUtils.cpp` |
 | Listing a bucket for the scan | `adagucserverEC/utils/S3ObjectLister.cpp` |
-| Tests | `CCDFDataModel/testkerchunk.cpp`, `tests/AdagucTests/TestKerchunk.py` |
+| Writing reference files (`anydump -kerchunk`) | `CCDFDataModel/kerchunk/KerchunkWriter.cpp`, `adagucserverEC/anydump.cpp` |
+| Reading a NetCDF file in blocks, also with the HDF5 library | `CCDFDataModel/objectstore/BufferedFile.cpp`, `Hdf5BufferedFileDriver.cpp` |
+| Tests | `CCDFDataModel/testkerchunk.cpp`, `tests/AdagucTests/TestKerchunk.py`, `tests/AdagucTests/TestKerchunkAnydump.py` |
 
 What is read
 ------------
@@ -530,7 +626,8 @@ What is read
 -   Missing data is what the `_FillValue` attribute says. kerchunk moves this attribute of the NetCDF file to the
     `fill_value` of the array; that is read back as `_FillValue`.
 -   A chunk that was never written to the NetCDF file holds the `fill_value` of the array. When the array has none, it
-    reads as 0, where the NetCDF library gives its default fill value.
+    reads as 0, where the NetCDF library gives its default fill value. `anydump -kerchunk` writes that default as the
+    `fill_value` of a variable that has such chunks.
 -   A reference without offset and length is a whole file. What is read whole is kept in memory and can be at most
     512 MB; this also holds for the reference file itself, and for a file on a web server that does not do range
     requests. Chunks that are read with a range have no limit.
@@ -541,8 +638,11 @@ Limits and errors
 -   A reference file says where its data is read from: any file on the disk of the server, and any URL. So only use
     reference files that you trust, and note who can write to the bucket or directory they are in. A reference file that
     is read over the network cannot refer to files on disk.
--   For the same reason a reference file is not read as automatic resource (`source=`, autowms): only from the
-    `FilePath` of a layer.
+-   For the same reason a reference file that is read as automatic resource (`source=`, autowms) can only point to
+    files on disk that are in the directories of automatic resources (the `Dir` elements of `AutoResource`), also after
+    following symbolic links. A reference file that points to any other file, or to a URL, is refused as a whole; put
+    such a reference file in the `FilePath` of a layer. In autowms the name of the reference file has to end in
+    `.kerchunk.json`.
 -   When reading fails, the error that the client gets says what went wrong, like
     `Unable to read from the object store: it does not exist (HTTP status 404)`. The URL and what the server answered
     are in the log of adaguc-server, in the line before it.

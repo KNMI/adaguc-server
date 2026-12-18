@@ -24,27 +24,61 @@
  ******************************************************************************/
 
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 #include "CDebugger.h"
 #include "CCDFDataModel.h"
 #include <utils.h>
+#include "kerchunk/KerchunkWriter.h"
+
+/**
+ * Writes the kerchunk references of a NetCDF file on disk, over HTTP(S) or on S3, to the output file or else to the standard output.
+ *
+ * @return 0 on success, otherwise 1 with the error logged
+ */
+static int writeKerchunkReferences(const std::string &netcdfFile, const Kerchunk::WriterOptions &options, const std::string &outputFile) {
+  // The standard output is for the references: what is logged, like where the credentials for S3 come from, goes to the standard error
+  setDebugFunction(_printErrorStream);
+  std::string problem, references;
+  if (!outputFile.empty()) {
+    problem = Kerchunk::writeReferenceFile(netcdfFile, options, outputFile);
+  } else {
+    problem = Kerchunk::createReferences(netcdfFile, options, references);
+    if (problem.empty() && (fwrite(references.data(), 1, references.size(), stdout) != references.size() || fflush(stdout) != 0)) problem = "unable to write to the standard output";
+  }
+  if (!problem.empty()) {
+    CDBError("%s", problem.c_str());
+    return 1;
+  }
+  return 0;
+}
 
 int main(int argCount, char **argVars) {
   CDFReader *cdfReader = NULL;
   CDFObject *cdfObject = NULL;
   if (argCount <= 2) {
     printf("anydump [-h] [-json] [-v <variable name>] [-ncml <ncml file>] file\n");
-    printf("File can be any of the ADAGUC supported files, like NetCDF, HDF5, PNG, GeoJSON, CSV\n");
+    printf("anydump -kerchunk [-location <location>] [-inline <bytes>] [-o <reference file>] file\n");
+    printf("File can be any of the ADAGUC supported files, like NetCDF, HDF5, PNG, GeoJSON, CSV, kerchunk references\n");
     printf("  [-h]                  Header information in ncdump format.\n");
     printf("  [-json]               Header information in ADAGUC json format\n");
     printf("  [-v <variable name>]  Dump specific variable\n");
     printf("  [-ncml <ncml file>]   Dump with ncml file\n");
+    printf("  [-kerchunk]           Write kerchunk references for a NetCDF3 or NetCDF4 file, see doc/info/kerchunk.md. The file is a\n");
+    printf("                        path, https://host/path/file.nc, s3://bucket/key or https://host/bucket/key#mode=s3: of a file\n");
+    printf("                        that is not on disk, only the headers are read\n");
+    printf("  [-location <location>] With -kerchunk: where the NetCDF file will be read from, like https://host/bucket/file.nc.\n");
+    printf("                        A relative path is relative to the reference file. Default: where the file is now\n");
+    printf("  [-inline <bytes>]     With -kerchunk: variables stored in less bytes go in the references themselves. Default: 20000\n");
+    printf("  [-o <reference file>] With -kerchunk: write to this file. Default: to the standard output\n");
     return 0;
   }
 
-  std::string variableName, ncmlFile;
+  std::string variableName, ncmlFile, kerchunkOutputFile;
   bool dumpHeader = false;
   bool dumpAsJSON = false;
+  bool writeKerchunk = false;
+  Kerchunk::WriterOptions kerchunkOptions;
 
   for (int j = 0; j < argCount; j++) {
     std::string cmdType = argVars[j];
@@ -64,9 +98,31 @@ int main(int argCount, char **argVars) {
       }
       ncmlFile = argVars[j + 1];
     }
+    if (cmdType == "-kerchunk") writeKerchunk = true;
+    if (cmdType == "-location" || cmdType == "-inline" || cmdType == "-o") {
+      // The last argument is the file
+      if (j + 2 >= argCount) {
+        CDBError("Not enough arguments, please specify the value of %s", cmdType.c_str());
+        return 1;
+      }
+      const std::string value = argVars[j + 1];
+      if (cmdType == "-location") kerchunkOptions.location = value;
+      if (cmdType == "-o") kerchunkOutputFile = value;
+      if (cmdType == "-inline") {
+        char *end = nullptr;
+        kerchunkOptions.inlineThreshold = strtoull(value.c_str(), &end, 10);
+        if (value.empty() || *end != '\0' || value[0] == '-') {
+          CDBError("The value of -inline [%s] is not a number of bytes", value.c_str());
+          return 1;
+        }
+      }
+      j++;
+    }
   }
 
   std::string inputFile = argVars[argCount - 1]; //"/nobackup/users/plieger/projects/msgcpp/oud/meteosat9.fl.geo.h5";
+
+  if (writeKerchunk) return writeKerchunkReferences(inputFile, kerchunkOptions, kerchunkOutputFile);
 
   int status = 0;
   try {

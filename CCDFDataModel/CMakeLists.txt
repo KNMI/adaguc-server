@@ -68,8 +68,14 @@ add_library(CCDFDataModel
     kerchunk/KerchunkCodecs.cpp
     kerchunk/KerchunkChunkCache.h
     kerchunk/KerchunkChunkCache.cpp
+    kerchunk/KerchunkWriter.h
+    kerchunk/KerchunkWriter.cpp
     objectstore/ByteRangeReader.h
     objectstore/ByteRangeReader.cpp
+    objectstore/BufferedFile.h
+    objectstore/BufferedFile.cpp
+    objectstore/Hdf5BufferedFileDriver.h
+    objectstore/Hdf5BufferedFileDriver.cpp
     objectstore/S3Credentials.h
     objectstore/S3Credentials.cpp
     objectstore/ObjectStoreUtils.h

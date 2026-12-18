@@ -62,6 +62,18 @@ namespace ObjectStore {
    */
   int readByteRanges(const std::vector<ByteRange> &ranges, const ByteRangeCallback &callback);
 
+  /**
+   * Reads the first bytes of a file or object and tells how large the whole is: the way to learn the size of an object
+   * without a request of its own.
+   *
+   * @param file The url and s3Region of the file or object; its length is the most bytes to read and its offset is not used
+   * @param data Gets the first bytes: less than the length when the file or object is smaller
+   * @param size Gets the size of the file or object
+   * @return 0 on success, otherwise nonzero with the error logged. A server that does not do range requests is an error,
+   * unless the object is not larger than the length.
+   */
+  int readStart(const ByteRange &file, std::string &data, uint64_t &size);
+
   /** The number of requests that are done at the same time: ADAGUC_OBJECTSTORE_MAX_CONNECTIONS, 16 when that is not set */
   size_t getMaxConnections();
 

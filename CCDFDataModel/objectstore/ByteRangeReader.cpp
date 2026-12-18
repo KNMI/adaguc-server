@@ -30,6 +30,7 @@
 #include "CTString.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -37,6 +38,7 @@
 #include <fcntl.h>
 #include <map>
 #include <memory>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -133,8 +135,8 @@ namespace ObjectStore {
       for (const size_t index: group.members) {
         const ByteRange &range = ranges[index];
         if (range.offset > fileSize || range.length > fileSize - range.offset) {
-          logReadFailure(range.url, "bytes " + std::to_string(range.offset) + " to " + std::to_string(range.offset + range.length) + " were asked, but the file has " +
-                                        std::to_string(fileSize) + " bytes");
+          logReadFailure(range.url,
+                         "bytes " + std::to_string(range.offset) + " to " + std::to_string(range.offset + range.length) + " were asked, but the file has " + std::to_string(fileSize) + " bytes");
           close(file);
           return 1;
         }
@@ -199,8 +201,9 @@ namespace ObjectStore {
     int attempts = 0;
     bool added = false;
     CURL *curl = nullptr;
-    struct curl_slist *headers = nullptr; // curl does not copy the list of headers, so it lives as long as the transfer
-    bool tooLarge = false;                // The response was stopped because it is larger than what may be kept
+    struct curl_slist *headers = nullptr;            // curl does not copy the list of headers, so it lives as long as the transfer
+    bool tooLarge = false;                           // The response was stopped because it is larger than what may be kept
+    uint64_t maxWholeBytes = MAX_WHOLE_OBJECT_BYTES; // The most bytes of a response that is not the range that was asked
     char errorBuffer[CURL_ERROR_SIZE] = "";
     ~Transfer() { curl_slist_free_all(headers); }
   };
@@ -216,7 +219,7 @@ namespace ObjectStore {
     long httpStatus = 0;
     curl_easy_getinfo(transfer->curl, CURLINFO_RESPONSE_CODE, &httpStatus);
     const Group &group = *transfer->group;
-    const uint64_t maxBytes = httpStatus == 206 && !group.toEnd ? group.end - group.offset : MAX_WHOLE_OBJECT_BYTES;
+    const uint64_t maxBytes = httpStatus == 206 && !group.toEnd ? group.end - group.offset : transfer->maxWholeBytes;
     if (transfer->body.size() + bytes > maxBytes) {
       transfer->tooLarge = true;
       return 0; // Makes curl stop the transfer
@@ -249,6 +252,27 @@ namespace ObjectStore {
       curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
     }
     if (sign) signForS3(curl, group.s3Region, credentials, transfer.headers);
+  }
+
+  /* Logs why a request failed that is not tried again */
+  static void logRequestFailure(const Transfer &transfer, CURLcode result, long httpStatus) {
+    const Group &group = *transfer.group;
+    if (transfer.tooLarge && httpStatus == 206) {
+      logReadFailure(group.url, "the response has more bytes than were asked");
+    } else if (transfer.tooLarge && transfer.maxWholeBytes < MAX_WHOLE_OBJECT_BYTES) {
+      logReadFailure(group.url, "the server does not do range requests");
+    } else if (transfer.tooLarge) {
+      logReadFailure(group.url, "the object is read whole and is larger than " + std::to_string(MAX_WHOLE_OBJECT_BYTES) + " bytes");
+    } else if (result != CURLE_OK) {
+      // What curl says in detail names hosts and addresses: that is for the log
+      logReadFailure(group.url, curl_easy_strerror(result), transfer.errorBuffer);
+    } else if (httpStatus == 404) {
+      logReadFailure(group.url, "it does not exist (HTTP status 404)");
+    } else if (httpStatus == 416) {
+      logReadFailure(group.url, "bytes " + std::to_string(group.offset) + " to " + std::to_string(group.end) + " were asked, but the object is smaller (HTTP status 416)");
+    } else {
+      logReadFailure(group.url, "HTTP status " + std::to_string(httpStatus), transfer.body);
+    }
   }
 
   /* Gives the ranges of a group from the body of its response. Returns the problem, or empty. */
@@ -357,22 +381,8 @@ namespace ObjectStore {
             logReadFailure(url, "unable to start a request");
             status = 1;
           }
-        } else if (transfer->tooLarge) {
-          logReadFailure(url, httpStatus == 206 ? "the response has more bytes than were asked"
-                                                : "the object is read whole and is larger than " + std::to_string(MAX_WHOLE_OBJECT_BYTES) + " bytes");
-          status = 1;
-        } else if (result != CURLE_OK) {
-          // What curl says in detail names hosts and addresses: that is for the log
-          logReadFailure(url, curl_easy_strerror(result), transfer->errorBuffer);
-          status = 1;
-        } else if (httpStatus == 404) {
-          logReadFailure(url, "it does not exist (HTTP status 404)");
-          status = 1;
-        } else if (httpStatus == 416) {
-          logReadFailure(url, "bytes " + std::to_string(transfer->group->offset) + " to " + std::to_string(transfer->group->end) + " were asked, but the object is smaller (HTTP status 416)");
-          status = 1;
         } else {
-          logReadFailure(url, "HTTP status " + std::to_string(httpStatus), transfer->body);
+          logRequestFailure(*transfer, result, httpStatus);
           status = 1;
         }
       }
@@ -392,6 +402,123 @@ namespace ObjectStore {
       curl_easy_cleanup(transfer->curl);
     }
     return status;
+  }
+
+  /*******************************************************************************************************************
+   * The first bytes and the size
+   *******************************************************************************************************************/
+
+  static int readLocalStart(const ByteRange &file, std::string &data, uint64_t &size) {
+    const int descriptor = open(file.url.c_str(), O_RDONLY | O_CLOEXEC);
+    struct stat fileStatus;
+    if (descriptor < 0 || fstat(descriptor, &fileStatus) != 0 || !S_ISREG(fileStatus.st_mode)) {
+      logReadFailure(file.url, descriptor < 0 ? strerror(errno) : "this is not a file");
+      if (descriptor >= 0) close(descriptor);
+      return 1;
+    }
+    size = (uint64_t)fileStatus.st_size;
+    data.assign(std::min(size, file.length), 0);
+    size_t done = 0;
+    while (done < data.size()) {
+      const ssize_t count = pread(descriptor, data.data() + done, data.size() - done, (off_t)done);
+      if (count < 0 && errno == EINTR) continue;
+      if (count <= 0) {
+        logReadFailure(file.url, count < 0 ? strerror(errno) : "the file ends too early");
+        close(descriptor);
+        return 1;
+      }
+      done += (size_t)count;
+    }
+    close(descriptor);
+    return 0;
+  }
+
+  /* For CURLOPT_HEADERFUNCTION: takes the size of the object from "Content-Range: bytes 0-99/1234" into the uint64_t given as CURLOPT_HEADERDATA */
+  static size_t readContentRange(char *data, size_t size, size_t count, void *destination) {
+    static const char name[] = "content-range:";
+    const size_t bytes = size * count, nameLength = sizeof(name) - 1;
+    if (bytes > nameLength && strncasecmp(data, name, nameLength) == 0) {
+      const std::string value(data + nameLength, bytes - nameLength);
+      const auto slash = value.find('/');
+      if (slash != std::string::npos && slash + 1 < value.size() && isdigit((unsigned char)value[slash + 1])) {
+        *static_cast<uint64_t *>(destination) = strtoull(value.c_str() + slash + 1, nullptr, 10);
+      }
+    }
+    return bytes;
+  }
+
+  /* Does one request and waits for it, with the multi handle: the connection is kept for the requests that follow */
+  static CURLcode perform(CURLM *multi, CURL *curl) {
+    if (curl_multi_add_handle(multi, curl) != CURLM_OK) return CURLE_FAILED_INIT;
+    CURLcode result = CURLE_FAILED_INIT;
+    bool isDone = false;
+    while (!isDone) {
+      int running = 0, queued = 0;
+      if (curl_multi_perform(multi, &running) != CURLM_OK) break;
+      while (CURLMsg *message = curl_multi_info_read(multi, &queued)) {
+        if (message->msg != CURLMSG_DONE || message->easy_handle != curl) continue;
+        result = message->data.result;
+        isDone = true;
+      }
+      if (!isDone && curl_multi_poll(multi, nullptr, 0, 1000, nullptr) != CURLM_OK) break;
+    }
+    curl_multi_remove_handle(multi, curl);
+    return result;
+  }
+
+  static int readHttpStart(const ByteRange &file, std::string &data, uint64_t &size) {
+    CURLM *multi = getMultiHandle();
+    if (multi == nullptr) {
+      CDBError("Unable to initialize curl");
+      return 1;
+    }
+    const Group group = {file.url, file.s3Region, 0, file.length, false, {}};
+    const S3Credentials credentials = file.s3Region.empty() ? S3Credentials() : getS3Credentials();
+    for (int attempt = 1;; attempt++) {
+      Transfer transfer;
+      transfer.group = &group;
+      // A server that does not do range requests sends the whole object: that is only taken when it is as small as what was asked
+      transfer.maxWholeBytes = file.length;
+      transfer.curl = curl_easy_init();
+      if (transfer.curl == nullptr) {
+        logReadFailure(file.url, "unable to start a request");
+        return 1;
+      }
+      setOptions(transfer, credentials);
+      const uint64_t UNKNOWN = UINT64_MAX;
+      uint64_t objectSize = UNKNOWN;
+      curl_easy_setopt(transfer.curl, CURLOPT_HEADERFUNCTION, readContentRange);
+      curl_easy_setopt(transfer.curl, CURLOPT_HEADERDATA, &objectSize);
+      numberOfRequests++;
+      const CURLcode result = perform(multi, transfer.curl);
+      long httpStatus = 0;
+      curl_easy_getinfo(transfer.curl, CURLINFO_RESPONSE_CODE, &httpStatus);
+      curl_easy_cleanup(transfer.curl);
+      transfer.curl = nullptr;
+      if (result == CURLE_OK && httpStatus == 206 && objectSize != UNKNOWN && transfer.body.size() == std::min(objectSize, file.length)) {
+        size = objectSize;
+      } else if (result == CURLE_OK && httpStatus == 200) {
+        size = transfer.body.size();
+      } else if (attempt < MAX_ATTEMPTS && isRetryable(result, httpStatus)) {
+        continue;
+      } else if (result == CURLE_OK && httpStatus == 206) {
+        logReadFailure(file.url, "the response does not have the bytes that were asked, or does not say how large the object is");
+        return 1;
+      } else {
+        logRequestFailure(transfer, result, httpStatus);
+        return 1;
+      }
+      data.swap(transfer.body);
+      return 0;
+    }
+  }
+
+  int readStart(const ByteRange &file, std::string &data, uint64_t &size) {
+    if (file.length == 0) {
+      CDBError("The number of bytes to read is not given");
+      return 1;
+    }
+    return isHttpUrl(file.url) ? readHttpStart(file, data, size) : readLocalStart(file, data, size);
   }
 
   int readByteRanges(const std::vector<ByteRange> &ranges, const ByteRangeCallback &callback) {

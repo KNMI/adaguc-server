@@ -217,6 +217,10 @@ namespace Kerchunk {
     return true;
   }
 
+  static ReferencedFileCheck referencedFileCheck;
+
+  void setReferencedFileCheck(ReferencedFileCheck check) { referencedFileCheck = std::move(check); }
+
   int parseReferences(std::string &text, const std::string &location, References &references) {
     references = References();
     references.location = location;
@@ -267,8 +271,8 @@ namespace Kerchunk {
 
       if (value.is_array()) {
         // [file] or [file, offset, length]
-        const bool valid = (value.size() == 1 || value.size() == 3) && (value[0].is_string() || value[0].is_null()) &&
-                           (value.size() == 1 || (value[1].is_number_unsigned() && value[2].is_number_unsigned()));
+        const bool valid =
+            (value.size() == 1 || value.size() == 3) && (value[0].is_string() || value[0].is_null()) && (value.size() == 1 || (value[1].is_number_unsigned() && value[2].is_number_unsigned()));
         if (!valid || isMetadata) {
           return logProblem(location, "reference [" + key + "] is " + (isMetadata ? "metadata, which is only supported in the reference file itself" : "not [file] or [file, offset, length]"));
         }
@@ -282,7 +286,8 @@ namespace Kerchunk {
         auto found = fileIndices.find(target);
         if (found == fileIndices.end()) {
           ReferencedFile file;
-          const std::string problem = resolveTarget(target, base, file);
+          std::string problem = resolveTarget(target, base, file);
+          if (problem.empty() && referencedFileCheck) problem = referencedFileCheck(file);
           if (!problem.empty()) {
             return logProblem(location, "reference [" + key + "]: " + problem, target);
           }
@@ -333,14 +338,23 @@ namespace Kerchunk {
     return 0;
   }
 
-  int readReferences(const std::string &location, References &references) {
+  std::string resolveFile(const std::string &location, ReferencedFile &file) {
     const Base base = getBase(location);
-    if (!base.problem.empty()) {
-      return logProblem(location, base.problem);
+    if (!base.problem.empty()) return base.problem;
+    file.url = base.url;
+    file.s3Region = base.isS3 ? base.s3Region : "";
+    return "";
+  }
+
+  int readReferences(const std::string &location, References &references) {
+    ReferencedFile file;
+    const std::string problem = resolveFile(location, file);
+    if (!problem.empty()) {
+      return logProblem(location, problem);
     }
     ObjectStore::ByteRange range;
-    range.url = base.url;
-    if (base.isS3) range.s3Region = base.s3Region;
+    range.url = file.url;
+    range.s3Region = file.s3Region;
     std::string text;
     if (ObjectStore::readByteRanges({range}, [&text](size_t, std::string &data) { text.swap(data); }) != 0) {
       return logProblem(location, "the reference file cannot be read");

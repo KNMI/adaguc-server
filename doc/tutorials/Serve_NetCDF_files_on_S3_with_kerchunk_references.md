@@ -32,7 +32,6 @@ You can't write to that bucket, so the reference files go in a bucket of your ow
   it, and run `docker compose up -d --build`.
 - An S3 bucket you can write to, and the [AWS command line interface](https://aws.amazon.com/cli/) (`aws`). With no
   bucket at hand, start one on your own machine as shown in [Step 3](#step-3-put-the-reference-files-in-a-bucket).
-- Python 3.10 or newer.
 
 ## Step 1: Look at a NetCDF file
 
@@ -70,86 +69,41 @@ You don't need this file for the next steps. Delete it if you like.
 
 ## Step 2: Write the reference files
 
-Make a Python environment with kerchunk:
-
-```bash
-python3 -m venv kerchunk-env
-kerchunk-env/bin/pip install kerchunk aiohttp scipy
-```
-
-Save this script as `make_references.py`. It writes one reference file per day into the directory `references`:
-
-```python
-"""Writes a kerchunk reference file for each day of TG1 data between two dates."""
-
-import base64
-import datetime
-import json
-import sys
-
-import kerchunk.netCDF3
-import kerchunk.utils
-
-SOURCE = "https://objectstore.surf.nl/cloud-nes-benchmarks/knmi/Tg1/5/raw"
-
-
-def tg1_url(day):
-    start, end = day.strftime("%Y%m%d"), (day + datetime.timedelta(days=1)).strftime("%Y%m%d")
-    return f"{SOURCE}/{start}/INTER_OPER_R___TG1_____L3__{start}T000000_{end}T000000_0006.nc"
-
-
-def to_json(refs):
-    """Inlined data is bytes: text stays text, the rest is written as base64"""
-    out = {}
-    for key, value in refs.items():
-        if isinstance(value, bytes):
-            try:
-                value = value.decode("ascii")
-            except UnicodeDecodeError:
-                value = "base64:" + base64.b64encode(value).decode()
-        out[key] = value
-    return {"version": 1, "refs": out}
-
-
-first, last = (datetime.date.fromisoformat(arg) for arg in sys.argv[1:3])
-day = first
-while day <= last:
-    url = tg1_url(day)
-    # inline_threshold=0: these files have scalar variables (iso_dataset, product, projection) that kerchunk cannot inline
-    references = kerchunk.netCDF3.NetCDF3ToZarr(url, inline_threshold=0).translate()
-    # Put the coordinates and the time in the reference file, so that a scan reads nothing else
-    references = to_json(kerchunk.utils.inline_array(references, threshold=0, names=["x", "y", "time"]))
-    name = url.rsplit("/", 1)[1] + ".kerchunk.json"
-    with open(f"references/{name}", "w") as file:
-        json.dump(references, file)
-    print("Wrote", name)
-    day += datetime.timedelta(days=1)
-```
-
-Run it for the first five days of 2025:
+`anydump`, a command line tool in the adaguc-server image, writes the reference file of a NetCDF file. Give it the URL
+of the NetCDF file and it writes the references to the standard output. This writes one reference file per day into
+the directory `references`, for the first five days of 2025:
 
 ```bash
 mkdir -p references
-kerchunk-env/bin/python make_references.py 2025-01-01 2025-01-05
+SOURCE=https://objectstore.surf.nl/cloud-nes-benchmarks/knmi/Tg1/5/raw
+for day in 01 02 03 04 05; do
+  next=$(printf %02d $((10#$day + 1)))
+  name=INTER_OPER_R___TG1_____L3__202501${day}T000000_202501${next}T000000_0006.nc
+  docker exec my-adaguc-server /adaguc/adaguc-server-master/bin/anydump -kerchunk "$SOURCE/202501$day/$name" \
+    > "references/$name.kerchunk.json" || break
+  echo "Wrote $name.kerchunk.json"
+done
 ```
 
-kerchunk reads only the header of each NetCDF file, so this takes a few seconds. Each reference file is about 14 kB. It
-holds the variables and their attributes, the `x`, `y` and `time` values themselves, and for the other variables where
-their data is:
+`anydump` reads only the header of each NetCDF file and its small variables, with range requests, so this takes a few
+seconds. Each reference file is about 14 kB. It holds the variables and their attributes, the `x`, `y` and `time` values
+themselves, and for the other variables where their data is:
 
 ```json
-"prediction/0.0.0": ["https://objectstore.surf.nl/cloud-nes-benchmarks/knmi/Tg1/5/raw/20250101/INTER_OPER_R___TG1_____L3__20250101T000000_20250102T000000_0006.nc", 849772, 420000]
+"prediction/0.0.0":["https://objectstore.surf.nl/cloud-nes-benchmarks/knmi/Tg1/5/raw/20250101/INTER_OPER_R___TG1_____L3__20250101T000000_20250102T000000_0006.nc",849772,420000]
 ```
 
 That is the URL of the NetCDF file, the offset of `prediction` in it, and its length in bytes.
 
-Two choices in the script matter for adaguc-server:
+Two things in these reference files matter for adaguc-server:
 
-- **The coordinates and the time are stored in the reference file.** A scan then reads only the reference file, one
-  request per day, and never touches the NetCDF file. Without this, every scan also fetches `x`, `y` and `time` from each
-  NetCDF file.
-- **The reference files hold the full `https://` URL of each NetCDF file.** adaguc-server can then keep the reference
-  files somewhere other than the data. Any other tool that reads kerchunk references (fsspec, xarray) can use the same files.
+- **The coordinates and the time are stored in the reference file.** `anydump` does this for every variable that takes
+  less than 20000 bytes; `-inline <bytes>` sets another size. A scan then reads only the reference file, one request per
+  day, and never touches the NetCDF file. Without this, every scan also fetches `x`, `y` and `time` from each NetCDF
+  file.
+- **The reference files hold the full `https://` URL of each NetCDF file**: the URL that you gave `anydump`.
+  adaguc-server can then keep the reference files somewhere other than the data. Any other tool that reads kerchunk
+  references (fsspec, xarray) can use the same files.
 
 ## Step 3: Put the reference files in a bucket
 
@@ -300,8 +254,10 @@ To see the layer in the viewer, open `https://<your hostname>/viewer/#addlayer('
 A new day of data means one new reference file. Write it, upload it and scan only that file:
 
 ```bash
-kerchunk-env/bin/python make_references.py 2025-01-06 2025-01-06
+SOURCE=https://objectstore.surf.nl/cloud-nes-benchmarks/knmi/Tg1/5/raw
 NAME=INTER_OPER_R___TG1_____L3__20250106T000000_20250107T000000_0006.nc.kerchunk.json
+docker exec my-adaguc-server /adaguc/adaguc-server-master/bin/anydump -kerchunk "$SOURCE/20250106/${NAME%.kerchunk.json}" \
+  > references/$NAME
 aws --endpoint-url https://s3.example.com s3 cp references/$NAME s3://my-references/tg1/
 docker exec -i -t my-adaguc-server scan.sh -f "https://s3.example.com/my-references/tg1/$NAME#mode=kerchunk,s3"
 ```
@@ -329,10 +285,13 @@ Delete the reference file of 1 January from the bucket and run `scan.sh -d tg1`.
 
 ## What next
 
-- Your own NetCDF4 files: use `kerchunk.hdf.SingleHdf5ToZarr` instead of `kerchunk.netCDF3.NetCDF3ToZarr`, or VirtualiZarr.
-  See [Writing reference files](../info/kerchunk.md#writing-reference-files).
-- NetCDF files in a private bucket: put `s3://bucket/key` URLs in the reference files, and keep the reference files in
-  the same S3 endpoint, so that adaguc-server signs the requests for the data too.
+- Your own NetCDF4 files: `anydump -kerchunk` writes their reference files in the same way, for files on disk, on a
+  web server and on S3. See [With anydump](../info/kerchunk.md#with-anydump).
+- NetCDF files in a private bucket: give `anydump` the file as `s3://bucket/key`, with the credentials and the endpoint
+  in the environment of the container. The reference files then hold `s3://bucket/key` URLs. Keep the reference files
+  in the same S3 endpoint, so that adaguc-server signs the requests for the data too.
+- Writing the reference files with Python: use [kerchunk](https://fsspec.github.io/kerchunk/) or VirtualiZarr. See
+  [Writing reference files](../info/kerchunk.md#writing-reference-files).
 - The reference files on disk instead of in a bucket: point `FilePath` at the directory, as for NetCDF files. A request
   then reads only the data from S3.
 - All settings and what is supported: [NetCDF files on S3 with kerchunk references](../info/kerchunk.md).

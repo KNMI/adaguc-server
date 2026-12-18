@@ -1,6 +1,9 @@
 #include "utils.h"
 
 CDFReader *findReaderByFileName(std::string fileName) {
+  if (CDFKerchunkReader::isKerchunkLocation(fileName)) {
+    return new CDFKerchunkReader();
+  }
   if (CT::endsWith(fileName, ".nc")) {
     return new CDFNetCDFReader();
   }

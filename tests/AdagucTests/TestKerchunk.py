@@ -8,18 +8,15 @@ library. The test data is written by data/datasets/kerchunk/create_kerchunk_test
 import json
 import os
 import re
-import threading
-import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from xml.sax.saxutils import escape
+import shutil
 
 import pytest
 from adaguc.AdagucTestTools import AdagucTestTools
 
 from conftest import make_adaguc_env, update_db
+from kerchunk_bucket import KERCHUNK_DATA, serve_bucket
 
 ADAGUC_PATH = os.environ["ADAGUC_PATH"]
-KERCHUNK_DATA = os.path.join(ADAGUC_PATH, "data/datasets/kerchunk")
 
 TIMES = ["2024-06-01T00:00:00Z", "2024-06-01T06:00:00Z", "2024-06-01T12:00:00Z", "2024-06-01T18:00:00Z", "2024-06-02T00:00:00Z"]
 # The times in kerchunktest_netcdf4.nc, the file of the layer over HTTP
@@ -28,6 +25,19 @@ TIMES_NETCDF4 = TIMES[2:]
 GETMAP = (
     "SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&WIDTH=200&HEIGHT=160&CRS=EPSG%3A4326&BBOX=50,2,55,9&STYLES=&FORMAT=image/png&TRANSPARENT=TRUE"
 )
+
+
+# A directory of automatic resources in adaguc.autoresource.xml that tests can write in
+AUTO_RESOURCE_DIR = ADAGUC_PATH + "/tests/testresults/TestKerchunk"
+
+
+def write_auto_resource(name: str, target: str):
+    """Writes the reference file of the NetCDF4 test file in a directory of automatic resources, pointing to target"""
+    with open(KERCHUNK_DATA + "/references_kerchunk/kerchunktest_netcdf4.nc.kerchunk.json", encoding="utf-8") as file:
+        references = file.read()
+    assert "../netcdf/kerchunktest_netcdf4.nc" in references
+    with open(f"{AUTO_RESOURCE_DIR}/{name}.kerchunk.json", "w", encoding="utf-8") as file:
+        file.write(references.replace("../netcdf/kerchunktest_netcdf4.nc", target))
 
 
 def to_bytes(data):
@@ -49,117 +59,10 @@ def get_time_extent(capabilities: str, layer: str) -> str:
     return found.group(1).strip()
 
 
-class BucketHandler(BaseHTTPRequestHandler):
-    """
-    Serves the kerchunk test data as http://host:port/bucket/..., with range requests, and lists it like the ListObjectsV2 of S3.
-    Every request is kept in the server, so that the tests can tell what was read: path, Range, Authorization and
-    X-Amz-Security-Token. http://host:port/credentials is a container credentials endpoint, like the one of ECS.
-    """
-
-    def log_message(self, *_):
-        pass
-
-    def do_GET(self):
-        url = urllib.parse.urlsplit(self.path)
-        query = urllib.parse.parse_qs(url.query)
-        self.server.requests.append(
-            (
-                urllib.parse.unquote(url.path),
-                self.headers.get("Range"),
-                self.headers.get("Authorization"),
-                self.headers.get("X-Amz-Security-Token"),
-            )
-        )
-        if url.path == "/credentials":
-            self.credentials()
-            return
-        if url.path == "/bucket" and query.get("list-type") == ["2"]:
-            self.list_objects(query.get("prefix", [""])[0])
-            return
-        path = os.path.normpath(os.path.join(KERCHUNK_DATA, urllib.parse.unquote(url.path).removeprefix("/bucket/")))
-        is_gone = self.server.gone_suffix is not None and path.endswith(self.server.gone_suffix)
-        if not url.path.startswith("/bucket/") or not path.startswith(KERCHUNK_DATA) or not os.path.isfile(path) or is_gone:
-            self.send_error(404)
-            return
-        with open(path, "rb") as file:
-            content = file.read()
-        status = 200
-        byte_range = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
-        headers = {}
-        if byte_range and self.server.supports_ranges:
-            first = int(byte_range.group(1))
-            last = min(int(byte_range.group(2)), len(content) - 1) if byte_range.group(2) else len(content) - 1
-            if first >= len(content):
-                self.send_error(416)
-                return
-            headers["Content-Range"] = f"bytes {first}-{last}/{len(content)}"
-            content = content[first : last + 1]
-            status = 206
-        self.send_response(status)
-        self.send_header("Content-Length", str(len(content)))
-        for name, value in headers.items():
-            self.send_header(name, value)
-        self.end_headers()
-        self.wfile.write(content)
-
-    def credentials(self):
-        """Temporary credentials, as the container credentials endpoint gives them to a task with a role"""
-        if self.headers.get("Authorization") != self.server.credentials_token:
-            self.send_error(401)
-            return
-        body = json.dumps(
-            {
-                "RoleArn": "arn:aws:iam::123456789012:role/test",
-                "AccessKeyId": "ASIATESTKEY",
-                "SecretAccessKey": "testsecret",
-                "Token": "testsessiontoken",
-                "Expiration": "2099-01-01T00:00:00Z",
-            }
-        ).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def list_objects(self, prefix):
-        keys = []
-        for directory, _, names in os.walk(KERCHUNK_DATA):
-            for name in names:
-                key = os.path.relpath(os.path.join(directory, name), KERCHUNK_DATA)
-                if key.startswith(prefix):
-                    keys.append(key)
-        contents = "".join(
-            f"<Contents><Key>{escape(key)}</Key><LastModified>{self.server.last_modified}</LastModified><Size>1</Size></Contents>"
-            for key in sorted(keys)
-        )
-        body = (
-            '<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
-            f"<Name>bucket</Name><Prefix>{escape(prefix)}</Prefix><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>"
-        ).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/xml")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-
-@pytest.fixture(scope="module")
-def bucket():
+@pytest.fixture(scope="module", name="bucket")
+def bucket_fixture():
     """The kerchunk test data served over HTTP; gives the server, of which requests lists what was asked"""
-    server = ThreadingHTTPServer(("127.0.0.1", 0), BucketHandler)
-    server.requests = []
-    server.supports_ranges = True
-    # Files with a name ending in this are answered with 404, as if they were removed
-    server.gone_suffix = None
-    server.last_modified = "2024-06-03T10:11:12.000Z"
-    server.credentials_token = "testauthorizationtoken"
-    server.url = f"http://127.0.0.1:{server.server_address[1]}"
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield server
-    server.shutdown()
-    server.server_close()
+    yield from serve_bucket()
 
 
 class TestKerchunk:
@@ -336,21 +239,67 @@ class TestKerchunk:
         # The file of the layer is named, like for every layer that cannot be read; the NetCDF file it points to is not
         assert "/bucket/netcdf/" not in message
 
-    def test_kerchunk_is_not_an_automatic_resource(self):
+    def test_kerchunk_as_automatic_resource(self):
+        """A reference file that points to a file in the directories of automatic resources is read as source=, like the file itself"""
+        env = {"ADAGUC_CONFIG": ADAGUC_PATH + "/data/config/adaguc.autoresource.xml"}
+        capabilities = "SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities&source="
+        getmap = "SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=temperature&STYLES=&CRS=EPSG:4326&BBOX=50,3,54,8&WIDTH=200&HEIGHT=160&FORMAT=image/png&source="
+        netcdf = "kerchunk/netcdf/kerchunktest_netcdf4.nc"
+        # One with a relative path, and one in another directory of automatic resources with the whole path
+        os.makedirs(AUTO_RESOURCE_DIR, exist_ok=True)
+        write_auto_resource("inside", KERCHUNK_DATA + "/netcdf/kerchunktest_netcdf4.nc")
+        status, expected, _ = AdagucTestTools().runADAGUCServer(getmap + netcdf, env=env)
+        assert status == 0 and to_bytes(expected).startswith(b"\x89PNG")
+        for source in ("kerchunk/references_kerchunk/kerchunktest_netcdf4.nc.kerchunk.json", "TestKerchunk/inside.kerchunk.json"):
+            status, data, _ = AdagucTestTools().runADAGUCServer(capabilities + source, env=env)
+            assert status == 0
+            assert "<Name>temperature</Name>" in to_bytes(data).decode()
+            status, data, _ = AdagucTestTools().runADAGUCServer(getmap + source, env=env)
+            assert status == 0
+            assert to_bytes(data) == to_bytes(expected), source
+
+    def test_kerchunk_as_automatic_resource_stays_in_its_directories(self, bucket, tmp_path):
         """
-        A reference file says where its data is read from, also outside the directories of automatic resources and over the
-        network. So it is refused as source=, where the NetCDF file next to it is accepted.
+        A reference file says where its data is read from. As source= that can only be a file in the directories of automatic
+        resources: not a file somewhere else on the server, also not through a symbolic link, and nothing over the network.
         """
         env = {"ADAGUC_CONFIG": ADAGUC_PATH + "/data/config/adaguc.autoresource.xml"}
-        query = "SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities&source="
-        status, data, _ = AdagucTestTools().runADAGUCServer(query + "kerchunk/netcdf/kerchunktest_netcdf4.nc", env=env)
-        assert status == 0
-        assert "<Name>temperature</Name>" in to_bytes(data).decode()
-        _, data, _ = AdagucTestTools().runADAGUCServer(query + "kerchunk/references_kerchunk/kerchunktest_netcdf4.nc.kerchunk.json", env=env)
-        message = to_bytes(data).decode(errors="replace")
-        assert "ServiceException" in message
-        assert "Kerchunk reference files are not supported as automatic resource" in message
-        assert "<Name>temperature</Name>" not in message
+        query = "SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities&source=TestKerchunk/"
+        outside = str(tmp_path / "outside.nc")
+        shutil.copy(KERCHUNK_DATA + "/netcdf/kerchunktest_netcdf4.nc", outside)
+        link = AUTO_RESOURCE_DIR + "/link.nc"
+        os.makedirs(AUTO_RESOURCE_DIR, exist_ok=True)
+        if os.path.lexists(link):
+            os.remove(link)
+        os.symlink(outside, link)
+        not_there = "can only point to files in the directories of automatic resources, and such a file is not there"
+        not_on_disk = "can only point to files on disk"
+        targets = {
+            "outside": (outside, not_there),
+            "relative_outside": (os.path.relpath(outside, AUTO_RESOURCE_DIR), not_there),
+            "file_url": ("file://" + outside, not_there),
+            "link": ("link.nc", not_there),
+            # The same answer as for a file that is somewhere else: it does not tell which files the server has
+            "missing": ("missing.nc", not_there),
+            "missing_outside": (str(tmp_path / "missing.nc"), not_there),
+            "http": (bucket.url + "/bucket/netcdf/kerchunktest_netcdf4.nc", not_on_disk),
+            "s3": ("s3://bucket/netcdf/kerchunktest_netcdf4.nc", not_on_disk),
+        }
+        requests_before = len(bucket.requests)
+        for name, (target, problem) in targets.items():
+            write_auto_resource(name, target)
+            # s3:// is at the endpoint of the environment
+            _, data, _ = AdagucTestTools().runADAGUCServer(
+                query + name + ".kerchunk.json", env={**env, "AWS_ENDPOINT_URL": bucket.url} if name == "s3" else env
+            )
+            message = to_bytes(data).decode(errors="replace")
+            assert "ServiceException" in message, name
+            assert problem in message, name
+            assert "<Name>temperature</Name>" not in message, name
+            # Where the file is that it points to is not told
+            assert str(tmp_path) not in message and "/bucket/netcdf/" not in message, name
+        # Nothing was fetched
+        assert bucket.requests[requests_before:] == []
 
     def test_kerchunk_scan_s3_directory(self, bucket):
         """The reference files below a prefix of a bucket are listed and scanned like the files of a directory"""

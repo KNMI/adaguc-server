@@ -41,16 +41,23 @@
 #include "CTime.h"
 #include "chunkCacheSize.h"
 #include "objectstore/S3Credentials.h"
+#include "objectstore/BufferedFile.h"
 #include "objectstore/ByteRangeReader.h"
+#include "objectstore/Hdf5BufferedFileDriver.h"
 #include "kerchunk/KerchunkChunkCache.h"
 #include "kerchunk/KerchunkCodecs.h"
 #include "kerchunk/KerchunkReferences.h"
+#include "kerchunk/KerchunkWriter.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <hdf5.h>
+#include <netcdf.h>
+#include <numeric>
 #include <set>
 #include <unistd.h>
 #include <zlib.h>
@@ -833,6 +840,636 @@ static int testChunksAreReadOnce(const std::string &directory) {
   return failed;
 }
 
+/* Keeps the first error of calls to the NetCDF library */
+struct NetCDFStatus {
+  int status = NC_NOERR;
+  void operator()(int result) {
+    if (status == NC_NOERR) status = result;
+  }
+};
+
+template <typename T> static std::vector<T> makeValues(size_t count, T first) {
+  std::vector<T> values(count);
+  std::iota(values.begin(), values.end(), first);
+  return values;
+}
+
+/*
+ * Writes a NetCDF4 file with what the writer of references has to handle: groups, chunks with deflate, shuffle and a
+ * checksum, chunks that were never written, big endian numbers, compact storage, strings, and a variable with the name of a
+ * dimension that it is not the coordinate of.
+ *
+ * @param mode NC_NETCDF4, with NC_NODIMSCALE_ATTACH for a file that says in another way which dimensions a variable has
+ */
+static bool writeNetCDF4File(const std::string &path, int mode) {
+  NetCDFStatus check;
+  int ncid, timeDim, yDim, xDim, stationDim, lengthDim, emptyDim, levelDim, varid, group, deepGroup;
+  check(nc_create(path.c_str(), mode | NC_CLOBBER, &ncid));
+  check(nc_def_dim(ncid, "time", NC_UNLIMITED, &timeDim));
+  check(nc_def_dim(ncid, "y", 7, &yDim));
+  check(nc_def_dim(ncid, "x", 9, &xDim));
+  check(nc_def_dim(ncid, "station", 3, &stationDim));
+  check(nc_def_dim(ncid, "length", 6, &lengthDim));
+  check(nc_def_dim(ncid, "empty", NC_UNLIMITED, &emptyDim));
+
+  const char *title = "Written by testkerchunk";
+  const double doubles[] = {6378137.0, 298.257223563, -0.5};
+  const float floats[] = {0.1f, 1e-7f};
+  const int ints[] = {1, -2, 3};
+  const long long large = 1234567890123LL;
+  check(nc_put_att_text(ncid, NC_GLOBAL, "title", strlen(title), title));
+  check(nc_put_att_double(ncid, NC_GLOBAL, "doubles", NC_DOUBLE, 3, doubles));
+  check(nc_put_att_float(ncid, NC_GLOBAL, "floats", NC_FLOAT, 2, floats));
+  check(nc_put_att_int(ncid, NC_GLOBAL, "ints", NC_INT, 3, ints));
+  check(nc_put_att_longlong(ncid, NC_GLOBAL, "large", NC_INT64, 1, &large));
+  check(nc_put_att_string(ncid, NC_GLOBAL, "string", 1, &title));
+
+  const auto xValues = makeValues<double>(9, 3.5);
+  const auto yValues = makeValues<float>(7, 50.25f);
+  const auto timeValues = makeValues<double>(4, 100);
+  check(nc_def_var(ncid, "x", NC_DOUBLE, 1, &xDim, &varid));
+  check(nc_put_att_text(ncid, varid, "units", 12, "degrees_east"));
+  check(nc_put_var_double(ncid, varid, xValues.data()));
+  check(nc_def_var(ncid, "y", NC_FLOAT, 1, &yDim, &varid));
+  check(nc_put_var_float(ncid, varid, yValues.data()));
+  check(nc_def_var(ncid, "time", NC_DOUBLE, 1, &timeDim, &varid));
+  check(nc_put_att_text(ncid, varid, "units", 31, "hours since 2024-06-01 00:00:00"));
+  const size_t timeStart = 0, timeCount = 4;
+  check(nc_put_vara_double(ncid, varid, &timeStart, &timeCount, timeValues.data()));
+
+  // Chunks with a checksum, shuffle and deflate; the chunks of the third time are never written
+  const int gridDims[] = {timeDim, yDim, xDim};
+  const size_t fieldChunks[] = {1, 4, 5}, partialChunks[] = {2, 7, 9}, gridCount[] = {1, 7, 9};
+  const float fieldFill = -1;
+  check(nc_def_var(ncid, "field", NC_FLOAT, 3, gridDims, &varid));
+  check(nc_def_var_chunking(ncid, varid, NC_CHUNKED, fieldChunks));
+  check(nc_def_var_deflate(ncid, varid, 1, 1, 3));
+  check(nc_def_var_fletcher32(ncid, varid, NC_FLETCHER32));
+  check(nc_put_att_float(ncid, varid, "_FillValue", NC_FLOAT, 1, &fieldFill));
+  check(nc_put_att_float(ncid, varid, "valid_range", NC_FLOAT, 2, floats));
+  for (const size_t time: {0, 1, 3}) {
+    const size_t start[] = {time, 0, 0};
+    const auto values = makeValues<float>(63, 1000.5f * (float)(time + 1));
+    check(nc_put_vara_float(ncid, varid, start, gridCount, values.data()));
+  }
+  // Without a _FillValue, and written for the last time only: the other times read as the fill value of the NetCDF library
+  check(nc_def_var(ncid, "partial", NC_SHORT, 3, gridDims, &varid));
+  check(nc_def_var_chunking(ncid, varid, NC_CHUNKED, partialChunks));
+  {
+    const size_t start[] = {3, 0, 0};
+    const auto values = makeValues<short>(63, -30);
+    check(nc_put_vara_short(ncid, varid, start, gridCount, values.data()));
+  }
+
+  const int planeDims[] = {yDim, xDim};
+  const auto planeValues = makeValues<int>(63, -70000);
+  check(nc_def_var(ncid, "big", NC_INT, 2, planeDims, &varid));
+  check(nc_def_var_chunking(ncid, varid, NC_CONTIGUOUS, nullptr));
+  check(nc_def_var_endian(ncid, varid, NC_ENDIAN_BIG));
+  check(nc_put_var_int(ncid, varid, planeValues.data()));
+  const auto compactValues = makeValues<unsigned short>(9, 65000);
+  check(nc_def_var(ncid, "compact", NC_USHORT, 1, &xDim, &varid));
+  check(nc_def_var_chunking(ncid, varid, NC_COMPACT, nullptr));
+  check(nc_put_var_ushort(ncid, varid, compactValues.data()));
+
+  // A variable without dimensions that is never written, like a grid mapping, and one that is
+  const double constant = 2.5;
+  check(nc_def_var(ncid, "never", NC_INT, 0, nullptr, &varid));
+  check(nc_put_att_text(ncid, varid, "grid_mapping_name", 18, "latitude_longitude"));
+  check(nc_put_att_double(ncid, varid, "semi_major_axis", NC_DOUBLE, 1, doubles));
+  check(nc_def_var(ncid, "constant", NC_DOUBLE, 0, nullptr, &varid));
+  check(nc_put_var_double(ncid, varid, &constant));
+
+  const long long ids[] = {-9007199254740993LL, 0, 9007199254740993LL};
+  const unsigned long long wide[] = {0, 1, 18446744073709551615ULL};
+  const unsigned int unsignedInts[] = {0, 1, 4294967295U};
+  const unsigned char unsignedBytes[] = {0, 128, 255};
+  const signed char bytes[] = {-128, 0, 127};
+  check(nc_def_var(ncid, "ids", NC_INT64, 1, &stationDim, &varid));
+  check(nc_put_var_longlong(ncid, varid, ids));
+  check(nc_def_var(ncid, "wide", NC_UINT64, 1, &stationDim, &varid));
+  check(nc_put_var_ulonglong(ncid, varid, wide));
+  check(nc_def_var(ncid, "unsigned_ints", NC_UINT, 1, &stationDim, &varid));
+  check(nc_put_var_uint(ncid, varid, unsignedInts));
+  check(nc_def_var(ncid, "unsigned_bytes", NC_UBYTE, 1, &stationDim, &varid));
+  check(nc_put_var_uchar(ncid, varid, unsignedBytes));
+  check(nc_def_var(ncid, "bytes", NC_BYTE, 1, &stationDim, &varid));
+  check(nc_put_var_schar(ncid, varid, bytes));
+
+  const char *names[] = {"De Bilt", "", "Vlissingen \xc3\xa9"};
+  const int charDims[] = {stationDim, lengthDim};
+  check(nc_def_var(ncid, "names", NC_STRING, 1, &stationDim, &varid));
+  check(nc_put_var_string(ncid, varid, names));
+  check(nc_def_var(ncid, "label", NC_STRING, 0, nullptr, &varid));
+  check(nc_put_var_string(ncid, varid, &title));
+  check(nc_def_var(ncid, "chars", NC_CHAR, 2, charDims, &varid));
+  check(nc_put_var_text(ncid, varid, "first\0second\0third"));
+  check(nc_def_var(ncid, "nothing", NC_FLOAT, 1, &emptyDim, &varid));
+  // The NetCDF library stores this one under another name, because station is a dimension
+  check(nc_def_var(ncid, "station", NC_INT, 1, &yDim, &varid));
+  check(nc_put_var_int(ncid, varid, planeValues.data()));
+
+  check(nc_def_grp(ncid, "forecast", &group));
+  check(nc_put_att_text(group, NC_GLOBAL, "source", 5, "model"));
+  check(nc_def_dim(group, "level", 2, &levelDim));
+  const float levels[] = {850, 500};
+  check(nc_def_var(group, "level", NC_FLOAT, 1, &levelDim, &varid));
+  check(nc_put_var_float(group, varid, levels));
+  const int levelDims[] = {levelDim, yDim, xDim};
+  const size_t levelChunks[] = {1, 7, 9};
+  const auto levelValues = makeValues<short>(126, 250);
+  check(nc_def_var(group, "field", NC_SHORT, 3, levelDims, &varid));
+  check(nc_def_var_chunking(group, varid, NC_CHUNKED, levelChunks));
+  check(nc_def_var_deflate(group, varid, 0, 1, 1));
+  check(nc_put_att_text(group, varid, "units", 1, "K"));
+  check(nc_put_var_short(group, varid, levelValues.data()));
+  check(nc_def_grp(group, "deep", &deepGroup));
+  const double deepValues[] = {0.25, 0.75};
+  check(nc_def_var(deepGroup, "weight", NC_DOUBLE, 1, &levelDim, &varid));
+  check(nc_put_var_double(deepGroup, varid, deepValues));
+  check(nc_close(ncid));
+  if (check.status != NC_NOERR) {
+    CDBError("[FAILED] kerchunk: unable to write %s: %s", path.c_str(), nc_strerror(check.status));
+  }
+  return check.status == NC_NOERR;
+}
+
+/*
+ * Writes a NetCDF3 file in the classic format (mode 0), 64-bit offset (NC_64BIT_OFFSET) or 64-bit data (NC_64BIT_DATA). The
+ * sizes are such that variables and records are padded to 4 bytes. With one record variable there is no padding of records.
+ */
+static bool writeNetCDF3File(const std::string &path, int mode, bool oneRecordVariable) {
+  NetCDFStatus check;
+  int ncid, timeDim, yDim, xDim, lengthDim;
+  check(nc_create(path.c_str(), mode | NC_CLOBBER, &ncid));
+  check(nc_def_dim(ncid, "time", NC_UNLIMITED, &timeDim));
+  check(nc_def_dim(ncid, "y", 5, &yDim));
+  check(nc_def_dim(ncid, "x", 7, &xDim));
+  check(nc_def_dim(ncid, "length", 5, &lengthDim));
+  const char *title = "Written by testkerchunk";
+  const double doubles[] = {6378137.0, 298.257223563};
+  const short shorts[] = {-3, 7, 11};
+  check(nc_put_att_text(ncid, NC_GLOBAL, "title", strlen(title), title));
+  check(nc_put_att_double(ncid, NC_GLOBAL, "doubles", NC_DOUBLE, 2, doubles));
+  check(nc_put_att_short(ncid, NC_GLOBAL, "odd", NC_SHORT, 3, shorts));
+
+  const int gridDims[] = {timeDim, yDim, xDim}, textDims[] = {timeDim, lengthDim};
+  const short fill = -999;
+  int xVar, flagVar, nameVar, scalarVar, timeVar = -1, valueVar, codeVar = -1, textVar = -1, wideVar = -1;
+  check(nc_def_var(ncid, "x", NC_DOUBLE, 1, &xDim, &xVar));
+  check(nc_put_att_text(ncid, xVar, "units", 1, "m"));
+  check(nc_def_var(ncid, "flag", NC_BYTE, 1, &yDim, &flagVar));
+  check(nc_def_var(ncid, "name", NC_CHAR, 1, &lengthDim, &nameVar));
+  check(nc_def_var(ncid, "scalar", NC_INT, 0, nullptr, &scalarVar));
+  check(nc_def_var(ncid, "value", NC_SHORT, 3, gridDims, &valueVar));
+  check(nc_put_att_short(ncid, valueVar, "_FillValue", NC_SHORT, 1, &fill));
+  check(nc_put_att_double(ncid, valueVar, "scale_factor", NC_DOUBLE, 1, doubles + 1));
+  if (!oneRecordVariable) {
+    check(nc_def_var(ncid, "time", NC_DOUBLE, 1, &timeDim, &timeVar));
+    check(nc_def_var(ncid, "code", NC_BYTE, 1, &timeDim, &codeVar));
+    check(nc_def_var(ncid, "text", NC_CHAR, 2, textDims, &textVar));
+    if (mode == NC_64BIT_DATA) check(nc_def_var(ncid, "wide", NC_UINT64, 1, &timeDim, &wideVar));
+  }
+  check(nc_enddef(ncid));
+
+  const auto xValues = makeValues<double>(7, 0.5);
+  const signed char flags[] = {-1, 0, 1, 2, 3};
+  const int scalar = 42;
+  check(nc_put_var_double(ncid, xVar, xValues.data()));
+  check(nc_put_var_schar(ncid, flagVar, flags));
+  check(nc_put_var_text(ncid, nameVar, "abcde"));
+  check(nc_put_var_int(ncid, scalarVar, &scalar));
+  for (size_t time = 0; time < 3; time++) {
+    const size_t start[] = {time, 0, 0}, count[] = {1, 5, 7}, textCount[] = {1, 5};
+    const auto values = makeValues<short>(35, (short)(1000 * time));
+    check(nc_put_vara_short(ncid, valueVar, start, count, values.data()));
+    if (oneRecordVariable) continue;
+    const double hours = 6.0 * (double)time;
+    const signed char code = (signed char)(time + 65);
+    const unsigned long long wide = 18446744073709551615ULL - time;
+    const std::string text = std::string(5, (char)('a' + time));
+    check(nc_put_vara_double(ncid, timeVar, start, count, &hours));
+    check(nc_put_vara_schar(ncid, codeVar, start, count, &code));
+    check(nc_put_vara_text(ncid, textVar, start, textCount, text.c_str()));
+    if (wideVar >= 0) check(nc_put_vara_ulonglong(ncid, wideVar, start, count, &wide));
+  }
+  check(nc_close(ncid));
+  if (check.status != NC_NOERR) {
+    CDBError("[FAILED] kerchunk: unable to write %s: %s", path.c_str(), nc_strerror(check.status));
+  }
+  return check.status == NC_NOERR;
+}
+
+/* Writes a NetCDF4 file with what the writer of references refuses or writes in a special way */
+static bool writeSpecialNetCDF4File(const std::string &path, bool withCompoundVariable) {
+  NetCDFStatus check;
+  int ncid, xDim, varid;
+  check(nc_create(path.c_str(), NC_NETCDF4 | NC_CLOBBER, &ncid));
+  check(nc_def_dim(ncid, "x", 4, &xDim));
+  const float fill = NAN, values[] = {1.5f, NAN, 2.5f, 3.5f};
+  const double limits[] = {NAN, INFINITY, -INFINITY, 1e300};
+  check(nc_def_var(ncid, "x", NC_FLOAT, 1, &xDim, &varid));
+  check(nc_put_att_float(ncid, varid, "_FillValue", NC_FLOAT, 1, &fill));
+  check(nc_put_att_double(ncid, varid, "limits", NC_DOUBLE, 4, limits));
+  check(nc_put_att_text(ncid, varid, "not_utf8", 3,
+                        "a\xff"
+                        "b"));
+  check(nc_put_var_float(ncid, varid, values));
+  // A variable that has less records than another: it is as long as the dimension, and reads as its fill value from where it ends
+  int timeDim;
+  const size_t start = 0, wholeCount = 5, briefCount = 2, chunkSize = 2;
+  const int records[] = {1, 2, 3, 4, 5};
+  check(nc_def_dim(ncid, "time", NC_UNLIMITED, &timeDim));
+  check(nc_def_var(ncid, "whole", NC_INT, 1, &timeDim, &varid));
+  check(nc_put_vara_int(ncid, varid, &start, &wholeCount, records));
+  check(nc_def_var(ncid, "brief", NC_INT, 1, &timeDim, &varid));
+  check(nc_def_var_chunking(ncid, varid, NC_CHUNKED, &chunkSize));
+  check(nc_put_vara_int(ncid, varid, &start, &briefCount, records));
+  if (withCompoundVariable) {
+    struct Pair {
+      int a;
+      float b;
+    };
+    nc_type pairType;
+    const Pair pairs[4] = {{1, 1.5f}, {2, 2.5f}, {3, 3.5f}, {4, 4.5f}};
+    check(nc_def_compound(ncid, sizeof(Pair), "pair", &pairType));
+    check(nc_insert_compound(ncid, pairType, "a", offsetof(Pair, a), NC_INT));
+    check(nc_insert_compound(ncid, pairType, "b", offsetof(Pair, b), NC_FLOAT));
+    check(nc_def_var(ncid, "pairs", pairType, 1, &xDim, &varid));
+    check(nc_put_var(ncid, varid, pairs));
+  }
+  check(nc_close(ncid));
+  if (check.status != NC_NOERR) {
+    CDBError("[FAILED] kerchunk: unable to write %s: %s", path.c_str(), nc_strerror(check.status));
+  }
+  return check.status == NC_NOERR;
+}
+
+/* The number of chunks of the variable that writeManyChunksFile writes */
+static const size_t MANY_CHUNKS = 2000;
+
+/*
+ * Writes a NetCDF4 file with a variable of 2000 chunks. The index of its chunks is a tree with tens of nodes that are spread
+ * over the file, where a variable with a few chunks has one node.
+ */
+static bool writeManyChunksFile(const std::string &path) {
+  NetCDFStatus check;
+  int ncid, dims[3], varid;
+  const size_t chunkSizes[] = {1, 4, 4};
+  check(nc_create(path.c_str(), NC_NETCDF4 | NC_CLOBBER, &ncid));
+  check(nc_def_dim(ncid, "time", MANY_CHUNKS, &dims[0]));
+  check(nc_def_dim(ncid, "y", 4, &dims[1]));
+  check(nc_def_dim(ncid, "x", 4, &dims[2]));
+  check(nc_def_var(ncid, "many", NC_FLOAT, 3, dims, &varid));
+  check(nc_def_var_chunking(ncid, varid, NC_CHUNKED, chunkSizes));
+  check(nc_put_var_float(ncid, varid, makeValues<float>(MANY_CHUNKS * 16, 0.5f).data()));
+  check(nc_close(ncid));
+  if (check.status != NC_NOERR) {
+    CDBError("[FAILED] kerchunk: unable to write %s: %s", path.c_str(), nc_strerror(check.status));
+  }
+  return check.status == NC_NOERR;
+}
+
+/*
+ * Writes a HDF5 file with the HDF5 library, so without what the NetCDF library adds to say which dimensions a dataset has.
+ * The NetCDF library then makes dimensions by length (phony_dim_<number>), and the references have to have the same.
+ *
+ * @param withListOfTexts With an attribute that is a list of texts. The reader of references reads such an attribute as one
+ * text, where the NetCDF library gives strings, so a file with it does not compare as the same.
+ */
+static bool writeHdf5File(const std::string &path, bool withListOfTexts) {
+  const hid_t file = H5Fcreate(path.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT);
+  if (file < 0) return false;
+  bool isWritten = true;
+  const auto check = [&isWritten](herr_t status) { isWritten = isWritten && status >= 0; };
+  const auto writeDataset = [&](hid_t location, const char *name, hid_t type, hid_t memoryType, const std::vector<hsize_t> &shape, const void *data, hid_t createProperties) {
+    const hid_t space = H5Screate_simple((int)shape.size(), shape.data(), nullptr);
+    const hid_t dataset = H5Dcreate2(location, name, type, space, H5P_DEFAULT, createProperties, H5P_DEFAULT);
+    check(dataset);
+    if (data != nullptr) check(H5Dwrite(dataset, memoryType, H5S_ALL, H5S_ALL, H5P_DEFAULT, data));
+    H5Sclose(space);
+    return dataset;
+  };
+  const auto writeTextAttribute = [&](hid_t location, const char *name, const char *text, size_t size, const std::vector<hsize_t> &shape) {
+    const hid_t type = H5Tcopy(H5T_C_S1), space = shape.empty() ? H5Screate(H5S_SCALAR) : H5Screate_simple((int)shape.size(), shape.data(), nullptr);
+    check(H5Tset_size(type, size));
+    const hid_t attribute = H5Acreate2(location, name, type, space, H5P_DEFAULT, H5P_DEFAULT);
+    check(attribute);
+    check(H5Awrite(attribute, type, text));
+    H5Aclose(attribute);
+    H5Sclose(space);
+    H5Tclose(type);
+  };
+
+  const std::vector<int> ints = makeValues<int>(16, -3);
+  const std::vector<double> doubles = makeValues<double>(24, 0.25);
+  const std::vector<unsigned char> bytes = makeValues<unsigned char>(6, 1);
+  // Two dimensions of the same length are two dimensions; the dimensions of a group are not those of another group
+  H5Dclose(writeDataset(file, "square", H5T_STD_I32LE, H5T_NATIVE_INT, {4, 4}, ints.data(), H5P_DEFAULT));
+  const hid_t chunked = H5Pcreate(H5P_DATASET_CREATE);
+  const hsize_t chunkSizes[] = {2, 3};
+  check(H5Pset_chunk(chunked, 2, chunkSizes));
+  check(H5Pset_deflate(chunked, 4));
+  const hid_t grid = writeDataset(file, "grid", H5T_IEEE_F64BE, H5T_NATIVE_DOUBLE, {4, 6}, doubles.data(), chunked);
+  // A text is padded to the size of its type
+  writeTextAttribute(grid, "text", "fixed\0\0", 8, {});
+  if (withListOfTexts) writeTextAttribute(grid, "texts", "one\0two\0", 4, {2});
+  const float scale[] = {0.5f, 2.5f};
+  const hsize_t two = 2;
+  const hid_t scaleSpace = H5Screate_simple(1, &two, nullptr), scaleAttribute = H5Acreate2(grid, "scale", H5T_IEEE_F32LE, scaleSpace, H5P_DEFAULT, H5P_DEFAULT);
+  check(H5Awrite(scaleAttribute, H5T_NATIVE_FLOAT, scale));
+  H5Aclose(scaleAttribute);
+  H5Sclose(scaleSpace);
+  H5Dclose(grid);
+  // The NetCDF library does not show a dataset of this type
+  H5Dclose(writeDataset(file, "bits", H5T_STD_B8LE, H5T_NATIVE_B8, {6}, bytes.data(), H5P_DEFAULT));
+  const hid_t group = H5Gcreate2(file, "inner", H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
+  check(group);
+  writeTextAttribute(group, "what", "a group", 7, {});
+  H5Dclose(writeDataset(group, "row", H5T_STD_U8LE, H5T_NATIVE_UCHAR, {6}, bytes.data(), H5P_DEFAULT));
+  H5Dclose(writeDataset(group, "block", H5T_STD_I32LE, H5T_NATIVE_INT, {4, 4}, ints.data(), H5P_DEFAULT));
+  H5Gclose(group);
+  H5Pclose(chunked);
+  check(H5Fclose(file));
+  if (!isWritten) {
+    CDBError("[FAILED] kerchunk: unable to write %s", path.c_str());
+  }
+  return isWritten;
+}
+
+/* Reading a file in blocks: what is read, and how often */
+static int testBufferedFile(const std::string &directory) {
+  int failed = 0;
+  const std::string path = directory + "testkerchunk_buffered.bin", emptyPath = directory + "testkerchunk_empty.bin";
+  std::string content;
+  for (int index = 0; index < 100000; index++) content += (char)(index * 131 % 253);
+  if (!writeFile(path, content) || !writeFile(emptyPath, "")) {
+    CDBError("[FAILED] objectstore: unable to write %s", path.c_str());
+    return 1;
+  }
+  const auto readsTheSame = [&content](ObjectStore::BufferedFile &file, uint64_t offset, uint64_t length) {
+    std::string data(length, '?');
+    return file.read(offset, length, data.data()) == 0 && data == content.substr(offset, length);
+  };
+
+  // Blocks of 1000 bytes; the first read has four
+  ObjectStore::BufferedFile file(1000);
+  KERCHUNK_EXPECT(file.open(path, "") == 0 && file.getSize() == content.size(), "a file is not opened, or has size %lu", (size_t)file.getSize());
+  KERCHUNK_EXPECT(file.getNumberOfReads() == 1 && file.getNumberOfBytesRead() == 4000, "opening a file read %lu bytes", (size_t)file.getNumberOfBytesRead());
+  KERCHUNK_EXPECT(readsTheSame(file, 0, 8) && readsTheSame(file, 3990, 10) && file.getNumberOfReads() == 1, "what was read when opening is read again");
+  // Reading on reads twice as much every time; somewhere else, the block that is asked
+  KERCHUNK_EXPECT(readsTheSame(file, 3995, 10) && file.getNumberOfReads() == 2 && file.getNumberOfBytesRead() == 12000, "reading on read %lu bytes", (size_t)file.getNumberOfBytesRead());
+  KERCHUNK_EXPECT(readsTheSame(file, 12000, 1) && file.getNumberOfReads() == 3 && file.getNumberOfBytesRead() == 28000, "reading on again read %lu bytes", (size_t)file.getNumberOfBytesRead());
+  KERCHUNK_EXPECT(readsTheSame(file, 50500, 10) && file.getNumberOfReads() == 4 && file.getNumberOfBytesRead() == 29000, "a read somewhere else read %lu bytes", (size_t)file.getNumberOfBytesRead());
+  KERCHUNK_EXPECT(readsTheSame(file, 60999, 3002) && file.getNumberOfReads() == 5 && file.getNumberOfBytesRead() == 34000, "a read over five blocks read %lu bytes",
+                  (size_t)file.getNumberOfBytesRead());
+  KERCHUNK_EXPECT(readsTheSame(file, 49990, 2000) && file.getNumberOfReads() == 6 && file.getNumberOfBytesRead() == 36000, "a read around a block that is there read %lu bytes",
+                  (size_t)file.getNumberOfBytesRead());
+  KERCHUNK_EXPECT(readsTheSame(file, 99990, 10) && readsTheSame(file, 100000, 0) && readsTheSame(file, 0, 100000), "the end of a file, or all of it, is not read");
+  // Reading ahead: the blocks of all offsets with one read, and nothing for what is there or beyond the end
+  ObjectStore::BufferedFile ahead(1000);
+  KERCHUNK_EXPECT(ahead.open(path, "") == 0 && ahead.prefetch({70000, 80999, 90000, 100, 99999, 200000}, 100) == 0, "reading ahead failed");
+  KERCHUNK_EXPECT(ahead.getNumberOfReads() == 2 && ahead.getNumberOfBytesRead() == 9000, "reading ahead read %lu bytes", (size_t)ahead.getNumberOfBytesRead());
+  KERCHUNK_EXPECT(readsTheSame(ahead, 70050, 50) && readsTheSame(ahead, 80990, 1010) && readsTheSame(ahead, 99000, 1000) && ahead.getNumberOfReads() == 2, "what was read ahead is read again");
+
+  ObjectStore::BufferedFile empty, whole(1000000);
+  KERCHUNK_EXPECT(empty.open(emptyPath, "") == 0 && empty.getSize() == 0 && empty.read(0, 0, nullptr) == 0, "a file without bytes is not opened");
+  KERCHUNK_EXPECT(whole.open(path, "") == 0 && readsTheSame(whole, 0, 100000) && whole.getNumberOfReads() == 1, "a file that is smaller than a block is not read at once");
+  std::string start;
+  uint64_t size = 0;
+  KERCHUNK_EXPECT(ObjectStore::readStart({path, 0, 10, ""}, start, size) == 0 && start == content.substr(0, 10) && size == content.size(), "the start of a file is not read");
+  KERCHUNK_EXPECT(ObjectStore::readStart({path, 0, 200000, ""}, start, size) == 0 && start == content && size == content.size(), "the start of a small file is not the file");
+
+  setErrorFunction(logNothing);
+  setWarningFunction(logNothing);
+  char byte;
+  KERCHUNK_EXPECT(file.read(99995, 10, &byte) != 0 && file.read(100001, 0, &byte) != 0, "bytes beyond the end of a file are read");
+  ObjectStore::BufferedFile missing;
+  KERCHUNK_EXPECT(missing.open(path + ".missing", "") != 0 && missing.read(0, 1, &byte) != 0, "a file that does not exist is opened");
+  KERCHUNK_EXPECT(ObjectStore::readStart({path, 0, 0, ""}, start, size) != 0 && ObjectStore::readStart({directory, 0, 10, ""}, start, size) != 0, "the start of nothing, or of a directory, is read");
+  setErrorFunction(_printErrorStream);
+  setWarningFunction(_printWarningStream);
+  unlink(path.c_str());
+  unlink(emptyPath.c_str());
+  if (failed == 0) {
+    CDBDebug("[OK] objectstore: files read in blocks");
+  }
+  return failed;
+}
+
+/*
+ * The HDF5 library reading through a BufferedFile. The index of the chunks of a variable with many chunks has tens of nodes;
+ * they have to be read ahead, at once, and not one by one.
+ */
+static int testHdf5Driver(const std::string &directory) {
+  int failed = 0;
+  const std::string path = directory + "testkerchunk_driver.nc";
+  if (!writeManyChunksFile(path)) return 1;
+  // Small blocks, so that every node of the index is in blocks of its own
+  ObjectStore::BufferedFile file(512);
+  hsize_t numChunks = 0;
+  haddr_t address = HADDR_UNDEF;
+  hsize_t size = 0;
+  bool isRead = file.open(path, "") == 0;
+  const hid_t hdf5File = isRead ? ObjectStore::openHdf5File(file) : -1;
+  const hid_t dataset = hdf5File >= 0 ? H5Dopen2(hdf5File, "/many", H5P_DEFAULT) : -1;
+  const size_t readsBefore = file.getNumberOfReads();
+  const hsize_t lastChunk[] = {MANY_CHUNKS - 1, 0, 0};
+  isRead = dataset >= 0 && H5Dget_num_chunks(dataset, H5S_ALL, &numChunks) >= 0 && H5Dget_chunk_info_by_coord(dataset, lastChunk, nullptr, &address, &size) >= 0;
+  const size_t readsOfIndex = file.getNumberOfReads() - readsBefore;
+  KERCHUNK_EXPECT(isRead && numChunks == MANY_CHUNKS && size == 64, "the chunks of a HDF5 file are not read through a file in blocks: %lu chunks", (size_t)numChunks);
+  float values[16] = {};
+  KERCHUNK_EXPECT(isRead && file.read(address, size, (char *)values) == 0 && values[0] == (MANY_CHUNKS - 1) * 16 + 0.5f && values[15] == MANY_CHUNKS * 16 - 0.5f,
+                  "the last chunk is not where the HDF5 library says it is");
+  // Without reading ahead this is a read per node: more than thirty
+  KERCHUNK_EXPECT(readsOfIndex >= 1 && readsOfIndex <= 4, "the index of %lu chunks was read with %lu reads", MANY_CHUNKS, readsOfIndex);
+  KERCHUNK_EXPECT(file.getNumberOfBytesRead() < file.getSize(), "the whole file was read: %lu of %lu bytes", (size_t)file.getNumberOfBytesRead(), (size_t)file.getSize());
+  if (dataset >= 0) H5Dclose(dataset);
+  if (hdf5File >= 0) H5Fclose(hdf5File);
+  unlink(path.c_str());
+  if (failed == 0) {
+    CDBDebug("[OK] objectstore: the HDF5 library reads a file in blocks (%lu reads for the index of %lu chunks)", readsOfIndex, MANY_CHUNKS);
+  }
+  return failed;
+}
+
+static std::string readFile(const std::string &path) {
+  std::string content;
+  FILE *file = fopen(path.c_str(), "rb");
+  if (file == nullptr) return content;
+  char buffer[65536];
+  size_t numRead;
+  while ((numRead = fread(buffer, 1, sizeof(buffer), file)) > 0) content.append(buffer, numRead);
+  fclose(file);
+  return content;
+}
+
+/*
+ * The writer of references (anydump -kerchunk): what it writes for a NetCDF file is read back, and has to be the same as what
+ * the NetCDF library reads from the file. Nothing may be left out or differ.
+ *
+ * @param dataDirectory The test data of the repository, or empty when it is not there
+ */
+static int testWriter(const std::string &directory, const std::string &dataDirectory) {
+  int failed = 0;
+  std::vector<std::string> written;
+  // The variables that are small enough go in the reference file: none of them, some of them, all of them
+  const std::vector<size_t> inlineThresholds = {0, 300, 1000000};
+  const auto writeAndCompare = [&](const std::string &netcdfFile, const std::string &name, const std::string &location) {
+    for (const size_t inlineThreshold: inlineThresholds) {
+      const std::string referenceFile = directory + name + "." + std::to_string(inlineThreshold) + ".kerchunk.json";
+      const std::string problem = Kerchunk::writeReferenceFile(netcdfFile, {location, inlineThreshold}, referenceFile);
+      written.push_back(referenceFile);
+      KERCHUNK_EXPECT(problem.empty(), "unable to write references for %s: %s", netcdfFile.c_str(), problem.c_str());
+      if (!problem.empty()) continue;
+      failed += compareWithNetCDF(netcdfFile, referenceFile, false);
+      // Without a threshold, only what cannot be pointed to is in the reference file; with a large one, everything is
+      const std::string references = readFile(referenceFile);
+      const bool hasPointers = references.find("\":[\"") != std::string::npos;
+      KERCHUNK_EXPECT(hasPointers || inlineThreshold != 0, "%s: references without a threshold do not point to chunks in the NetCDF file", name.c_str());
+      KERCHUNK_EXPECT(!hasPointers || inlineThreshold != 1000000, "%s: references with a large threshold point to chunks in the NetCDF file", name.c_str());
+    }
+  };
+
+  // The test files of the repository, with the path of the NetCDF file as its location
+  if (!dataDirectory.empty()) {
+    writeAndCompare(dataDirectory + "netcdf/kerchunktest_netcdf4.nc", "writer_repository_netcdf4", "");
+    writeAndCompare(dataDirectory + "netcdf/kerchunktest_classic.nc", "writer_repository_classic", "");
+  }
+
+  // Files that are written here, with a location relative to the reference file
+  struct TestFile {
+    std::string name;
+    std::function<bool(const std::string &)> write;
+  };
+  const std::vector<TestFile> testFiles = {
+      {"writer_netcdf4.nc", [](const std::string &path) { return writeNetCDF4File(path, NC_NETCDF4); }},
+#ifdef NC_NODIMSCALE_ATTACH
+      // The dimensions of all variables are in _Netcdf4Coordinates, and not in DIMENSION_LIST
+      {"writer_netcdf4_no_scales.nc", [](const std::string &path) { return writeNetCDF4File(path, NC_NETCDF4 | NC_NODIMSCALE_ATTACH); }},
+#endif
+      {"writer_many_chunks.nc", writeManyChunksFile},
+      // Not written by the NetCDF library: no dimensions, and types of attributes that the NetCDF library does not write
+      {"writer_hdf5.h5", [](const std::string &path) { return writeHdf5File(path, false); }},
+      {"writer_classic.nc", [](const std::string &path) { return writeNetCDF3File(path, 0, false); }},
+      {"writer_64bit_offset.nc", [](const std::string &path) { return writeNetCDF3File(path, NC_64BIT_OFFSET, false); }},
+      {"writer_64bit_data.nc", [](const std::string &path) { return writeNetCDF3File(path, NC_64BIT_DATA, false); }},
+      {"writer_one_record_variable.nc", [](const std::string &path) { return writeNetCDF3File(path, 0, true); }},
+  };
+  // A dataset with a type that NetCDF does not have is left out with a warning
+  setWarningFunction(logNothing);
+  for (const auto &testFile: testFiles) {
+    const std::string netcdfFile = directory + testFile.name;
+    written.push_back(netcdfFile);
+    if (!testFile.write(netcdfFile)) {
+      failed++;
+      continue;
+    }
+    writeAndCompare(netcdfFile, testFile.name, testFile.name);
+  }
+  setWarningFunction(_printWarningStream);
+
+  // A HDF5 file that was not written by the NetCDF library gets the dimensions that the NetCDF library makes for it: by
+  // length, first for the groups in a group, and two dimensions of a variable are never the same one
+  {
+    const std::string hdf5File = directory + "writer_hdf5_texts.h5";
+    written.push_back(hdf5File);
+    std::string references;
+    setWarningFunction(logNothing);
+    const std::string problem = writeHdf5File(hdf5File, true) ? Kerchunk::createReferences(hdf5File, {"writer_hdf5_texts.h5", 0}, references) : "the file is not written";
+    setWarningFunction(_printWarningStream);
+    KERCHUNK_EXPECT(problem.empty(), "unable to make references: %s", problem.c_str());
+    const auto has = [&references](const std::string &text) { return references.find(text) != std::string::npos; };
+    KERCHUNK_EXPECT(has(R"("square/.zattrs":"{\"_ARRAY_DIMENSIONS\":[\"phony_dim_3\",\"phony_dim_5\"]}")"), "the dimensions of square are not as expected");
+    KERCHUNK_EXPECT(has(R"("grid/.zattrs":"{\"_ARRAY_DIMENSIONS\":[\"phony_dim_3\",\"phony_dim_4\"],\"text\":\"fixed\",\"texts\":[\"one\",\"two\"],\"scale\":[0.5,2.5]}")"),
+                    "the attributes of grid are not as expected");
+    KERCHUNK_EXPECT(has(R"("inner/block/.zattrs":"{\"_ARRAY_DIMENSIONS\":[\"phony_dim_0\",\"phony_dim_1\"]}")") && has(R"("inner/.zattrs":"{\"what\":\"a group\"}")"), "the group is not as expected");
+    KERCHUNK_EXPECT(has(R"("grid/1.1":[)") && has(R"(\"dtype\":\">f8\")") && !has("bits/"), "the datasets are not as expected");
+  }
+
+  // A NetCDF3 file of which the header does not say how many records there are: as many as the file has
+  {
+    const std::string classicFile = directory + "writer_classic.nc", noCountFile = directory + "writer_no_count.nc";
+    written.push_back(noCountFile);
+    std::string content = readFile(classicFile), expected, references;
+    content.replace(4, 4, "\xff\xff\xff\xff");
+    const bool isMade = writeFile(noCountFile, content) && Kerchunk::createReferences(classicFile, {"file.nc", 300}, expected).empty();
+    const std::string problem = Kerchunk::createReferences(noCountFile, {"file.nc", 300}, references);
+    KERCHUNK_EXPECT(isMade && problem.empty() && references == expected, "a NetCDF3 file without the number of records does not give the same references: %s", problem.c_str());
+  }
+
+  // What is in the reference file of the NetCDF4 file
+  {
+    std::string references;
+    const std::string problem = Kerchunk::createReferences(directory + "writer_netcdf4.nc", {"https://example.test/bucket/file.nc", 0}, references);
+    KERCHUNK_EXPECT(problem.empty(), "unable to make references: %s", problem.c_str());
+    const auto has = [&references](const std::string &text) { return references.find(text) != std::string::npos; };
+    KERCHUNK_EXPECT(has(R"("x/0":["https://example.test/bucket/file.nc",)"), "the location is not in the references");
+    // The filters are in the order of the file: the NetCDF library puts the checksum first
+    KERCHUNK_EXPECT(has(R"(\"filters\":[{\"id\":\"fletcher32\"},{\"id\":\"shuffle\",\"elementsize\":4},{\"id\":\"zlib\",\"level\":3}])"), "the filters of field are not as expected");
+    // The _FillValue is the fill value of the array, not an attribute
+    KERCHUNK_EXPECT(has(R"("field/.zarray":"{\"shape\":[4,7,9],\"chunks\":[1,4,5],\"dtype\":\"<f4\",\"fill_value\":-1.0,)"), "the array of field is not as expected");
+    KERCHUNK_EXPECT(has(R"("field/.zattrs":"{\"_ARRAY_DIMENSIONS\":[\"time\",\"y\",\"x\"],\"valid_range\":[0.1,1e-07]}")"), "the attributes of field are not as expected");
+    // The chunks of the third time were never written
+    KERCHUNK_EXPECT(has(R"("field/1.1.1":[)") && has(R"("field/3.0.0":[)") && !has(R"("field/2.)"), "the chunks of field are not as expected");
+    // Without a _FillValue, chunks that are not there get the fill value of the storage
+    KERCHUNK_EXPECT(has(R"("partial/.zarray":"{\"shape\":[4,7,9],\"chunks\":[2,7,9],\"dtype\":\"<i2\",\"fill_value\":-32767,)"), "the array of partial is not as expected");
+    KERCHUNK_EXPECT(has(R"("partial/1.0.0":[)") && !has(R"("partial/0.0.0")"), "the chunks of partial are not as expected");
+    KERCHUNK_EXPECT(has(R"("big/.zarray":"{\"shape\":[7,9],\"chunks\":[7,9],\"dtype\":\">i4\",\"fill_value\":null,)"), "the array of big is not as expected");
+    // What cannot be pointed to is in the reference file, whatever the threshold
+    KERCHUNK_EXPECT(has(R"("compact/0":"base64:)") && has(R"("names/0":"base64:)") && has(R"("label/0":"base64:)"), "compact data and strings are not in the references");
+    KERCHUNK_EXPECT(has(R"("never/.zarray":"{\"shape\":[],\"chunks\":[],\"dtype\":\"<i4\",\"fill_value\":-2147483647,)") && !has(R"("never/0")"),
+                    "the variable that was never written is not as expected");
+    KERCHUNK_EXPECT(has(R"("forecast/.zgroup")") && has(R"("forecast/.zattrs":"{\"source\":\"model\"}")") && has(R"("forecast/deep/weight/0":[)"), "the groups are not as expected");
+    KERCHUNK_EXPECT(has(R"(\"doubles\":[6378137.0,298.257223563,-0.5],\"floats\":[0.1,1e-07],\"ints\":[1,-2,3],\"large\":1234567890123,)"), "the attributes of the file are not as expected");
+  }
+
+  // NaN and infinity, text that is not UTF-8, and what is refused
+  {
+    const std::string specialFile = directory + "writer_special.nc", compoundFile = directory + "writer_compound.nc", textFile = directory + "writer_text.nc";
+    written.insert(written.end(), {specialFile, compoundFile, textFile});
+    std::string references, problem;
+    if (!writeSpecialNetCDF4File(specialFile, false) || !writeSpecialNetCDF4File(compoundFile, true) || !writeFile(textFile, "This is not a NetCDF file")) {
+      failed++;
+    } else {
+      problem = Kerchunk::createReferences(specialFile, {"writer_special.nc", 0}, references);
+      KERCHUNK_EXPECT(problem.empty(), "unable to make references: %s", problem.c_str());
+      KERCHUNK_EXPECT(references.find(R"(\"fill_value\":\"NaN\")") != std::string::npos, "a _FillValue of NaN is not written as the fill value NaN");
+      KERCHUNK_EXPECT(references.find(R"(\"limits\":[NaN,Infinity,-Infinity,1e+300])") != std::string::npos, "NaN and infinity are not written like kerchunk writes them");
+      KERCHUNK_EXPECT(references.find("\\\"not_utf8\\\":\\\"a\xef\xbf\xbd"
+                                      "b\\\"") != std::string::npos,
+                      "text that is not UTF-8 is not replaced");
+      Kerchunk::References parsed;
+      KERCHUNK_EXPECT(parse(references, directory + "writer_special.kerchunk.json", parsed) == 0, "the references with NaN cannot be read");
+      // An unlimited dimension is as long as the longest variable that has it
+      const bool isLong = references.find(R"("brief/.zarray":"{\"shape\":[5],\"chunks\":[2],\"dtype\":\"<i4\",\"fill_value\":-2147483647,)") != std::string::npos;
+      KERCHUNK_EXPECT(isLong && references.find("\"brief/0\":[") != std::string::npos && references.find("\"brief/1\"") == std::string::npos,
+                      "a variable that is shorter than its unlimited dimension is not as expected");
+
+      problem = Kerchunk::createReferences(compoundFile, {}, references);
+      KERCHUNK_EXPECT(problem.find("variable [pairs] has a user-defined type") != std::string::npos, "a compound variable gives [%s]", problem.c_str());
+      problem = Kerchunk::createReferences(textFile, {}, references);
+      KERCHUNK_EXPECT(problem.find("as a NetCDF file") != std::string::npos, "a file that is not NetCDF gives [%s]", problem.c_str());
+      problem = Kerchunk::createReferences(directory + "writer_not_there.nc", {}, references);
+      KERCHUNK_EXPECT(problem.find("is not a file on disk") != std::string::npos, "a file that is not there gives [%s]", problem.c_str());
+      problem = Kerchunk::createReferences("ftp://example.test/file.nc", {}, references);
+      KERCHUNK_EXPECT(problem.find("only http, https, s3 and file locations are supported") != std::string::npos, "a file over ftp gives [%s]", problem.c_str());
+      // A file:// location is read like a path, and is where the references point to
+      problem = Kerchunk::createReferences("file://" + specialFile, {"", 0}, references);
+      KERCHUNK_EXPECT(problem.empty() && references.find("\"x/0\":[\"file://" + specialFile + "\",") != std::string::npos, "a file:// location gives [%s]", problem.c_str());
+      // A reference file that cannot be written leaves nothing behind
+      problem = Kerchunk::writeReferenceFile(specialFile, {}, directory + "not_there/writer.kerchunk.json");
+      KERCHUNK_EXPECT(problem.find("unable to write") != std::string::npos, "a reference file that cannot be written gives [%s]", problem.c_str());
+    }
+  }
+
+  for (const auto &file: written) unlink(file.c_str());
+  if (failed == 0) {
+    CDBDebug("[OK] kerchunk: the references that are written for NetCDF files read the same as the files");
+  }
+  return failed;
+}
+
 int main(int argc, char **argv) {
   int failed = 0;
   if (argc > 1) {
@@ -860,9 +1497,10 @@ int main(int argc, char **argv) {
   }
   const std::string temporaryDirectory = std::string(temporary) + "/";
   failed += testByteRanges(temporaryDirectory);
+  failed += testBufferedFile(temporaryDirectory);
+  failed += testHdf5Driver(temporaryDirectory);
   failed += testDamagedReferences(temporaryDirectory);
   failed += testChunksAreReadOnce(temporaryDirectory);
-  rmdir(temporary);
 
   // The test data is in the data directory of the repository, which the Docker build does not have. It is written by
   // data/datasets/kerchunk/create_kerchunk_test_data.py
@@ -882,7 +1520,10 @@ int main(int argc, char **argv) {
   };
   std::vector<Kerchunk::DecodeStep> steps;
   const bool hasBlosc = Kerchunk::getDecodeSteps(nlohmann::ordered_json::parse(R"({"id": "blosc"})"), nullptr, steps).empty();
-  if (access((directory + testFiles[0].netcdf).c_str(), R_OK) == 0) {
+  const bool hasTestData = access((directory + testFiles[0].netcdf).c_str(), R_OK) == 0;
+  failed += testWriter(temporaryDirectory, hasTestData ? directory : "");
+  rmdir(temporary);
+  if (hasTestData) {
     for (const auto &testFile: testFiles) {
       if (testFile.needsBlosc && !hasBlosc) {
         CDBDebug("[SKIPPED] kerchunk: %s, adaguc-server was built without blosc", testFile.references);

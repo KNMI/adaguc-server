@@ -28,6 +28,7 @@
 
 #include "json.hpp"
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -89,6 +90,19 @@ namespace Kerchunk {
   };
 
   /**
+   * Says of a file that references point to whether it may be read: empty when it may, otherwise the problem. The problem
+   * is shown to who did the request, so it must not tell where files are or which files exist.
+   */
+  using ReferencedFileCheck = std::function<std::string(const ReferencedFile &file)>;
+
+  /**
+   * Sets a check that every file has to pass that the reference files point to which are read from now on in this process:
+   * a reference file with a file that does not pass is not read at all. For where the reference file itself is not trusted,
+   * like an automatic resource. Without a check (the default, or after setting an empty one) any file can be pointed to.
+   */
+  void setReferencedFileCheck(ReferencedFileCheck check);
+
+  /**
    * Logs a problem with a reference file and returns 1. The log gets the location of the reference file and the detail, like
    * the file that a reference points to; the error, which adaguc-server also shows to who did the request, only has the
    * problem: where the files are is not for them.
@@ -97,6 +111,14 @@ namespace Kerchunk {
 
   /** Reads and parses a reference file. Returns 0 on success, otherwise nonzero with the error logged. */
   int readReferences(const std::string &location, References &references);
+
+  /**
+   * Where a file is read from that is given like the location of a reference file: a path on disk, file://, http(s)://
+   * (on S3 with #mode=s3) or s3://<bucket>/<key>.
+   *
+   * @return Empty on success, otherwise the problem
+   */
+  std::string resolveFile(const std::string &location, ReferencedFile &file);
 
   /** Parses the text of a reference file that was read from location. Returns 0 on success, otherwise nonzero with the error logged. */
   int parseReferences(std::string &text, const std::string &location, References &references);

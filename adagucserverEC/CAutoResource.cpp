@@ -3,7 +3,7 @@
 #include "CTString.h"
 #include "CServerError.h"
 #include "CDFObjectStore.h"
-#include "CCDFKerchunkIO.h"
+#include "kerchunk/KerchunkReferences.h"
 #include "CReporter.h"
 #include "CServerParams.h"
 #include "CStopWatch.h"
@@ -150,6 +150,40 @@ int CAutoResource::setServerTitle(CServerParams *srvParam, std::string serverTit
   return 0;
 }
 
+/* The directories that automatic resources are read from, without symbolic links and ending in a slash */
+static std::vector<std::string> getAutoResourceDirectories(CServerParams *srvParam) {
+  std::vector<std::string> directories;
+  if (srvParam->cfg->AutoResource.empty()) return directories;
+  for (const auto &dir: srvParam->cfg->AutoResource[0].Dir) {
+    char baseDir[PATH_MAX];
+    // Like CServerParams::checkResolvePath: a directory without prefix is not used
+    if (dir.attr.prefix.empty() || realpath(dir.attr.basedir.c_str(), baseDir) == NULL || strlen(baseDir) == 0) continue;
+    std::string directory = baseDir;
+    if (directory.back() != '/') directory += '/';
+    directories.push_back(directory);
+  }
+  return directories;
+}
+
+/**
+ * Whether a file that a kerchunk reference file points to may be read for an automatic resource: only a file on disk that is,
+ * after following symbolic links, in one of the directories of automatic resources. Returns the problem, empty when it may.
+ * The problem is the same for a file that is somewhere else and for a file that is not there, so that it cannot be used to
+ * find out which files the server has.
+ */
+static std::string checkReferencedFile(const Kerchunk::ReferencedFile &file, const std::vector<std::string> &directories) {
+  if (file.url.empty() || file.url[0] != '/' || !file.s3Region.empty()) {
+    return "the reference file of an automatic resource can only point to files on disk";
+  }
+  char resolvedPath[PATH_MAX];
+  if (realpath(file.url.c_str(), resolvedPath) != NULL) {
+    for (const auto &directory: directories) {
+      if (CT::startsWith(resolvedPath, directory)) return "";
+    }
+  }
+  return "the reference file of an automatic resource can only point to files in the directories of automatic resources, and such a file is not there";
+}
+
 int CAutoResource::configureAutoResource(CServerParams *srvParam, bool plain) {
   // Configure the server automatically based on a local file resource (given via the KVP key source=<value>).
   // This method does nothing if srvParam->autoResourceLocation is empty.
@@ -180,11 +214,8 @@ int CAutoResource::configureAutoResource(CServerParams *srvParam, bool plain) {
         CDBDebug("Please note that only absolute paths without symbolic links can be used");
         return 1;
       }
-      // A kerchunk reference file says where its data is read from: also outside these directories, and over the network
-      if (CDFKerchunkReader::isKerchunkLocation(srvParam->autoResourceLocation) || CDFKerchunkReader::isKerchunkLocation(srvParam->internalAutoResourceLocation)) {
-        CDBError("Kerchunk reference files are not supported as automatic resource, only in the FilePath of a layer");
-        return 1;
-      }
+      // A kerchunk reference file says where its data is read from: as automatic resource only from these directories
+      Kerchunk::setReferencedFileCheck([directories = getAutoResourceDirectories(srvParam)](const Kerchunk::ReferencedFile &file) { return checkReferencedFile(file, directories); });
       isValidResource = true;
     }
 
