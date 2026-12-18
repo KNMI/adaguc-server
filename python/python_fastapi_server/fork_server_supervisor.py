@@ -159,7 +159,7 @@ class ForkServerSupervisor:
                 finally:
                     writer.close()
                     await writer.wait_closed()
-        except OSError, asyncio.TimeoutError:
+        except (OSError, asyncio.TimeoutError):
             return False
 
     async def _loop(self):
