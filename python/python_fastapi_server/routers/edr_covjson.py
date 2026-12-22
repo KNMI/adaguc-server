@@ -150,7 +150,7 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
             except ValueError:
                 values.append(None if value == "nodata" else value)
 
-        parameters = dict()
+        parameters: dict[str, Parameter] = {}
         ranges = {}
         param_metadata = get_param_metadata(layer_metadata, dataset_name)
         param_id = layer_name
@@ -233,9 +233,7 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
                     }
                 }
             domain = Domain(domainType=domain_type, axes=axes, referencing=referencing, **custom)
-            covjson_list.append(
-                Coverage(id=f"coverage_{len(covjson_list) + 1}", domain=domain, ranges=step_ranges, parameters=parameters)
-            )
+            covjson_list.append(Coverage(id=f"coverage_{len(covjson_list) + 1}", domain=domain, ranges=step_ranges, parameters=parameters))
 
     if len(covjson_list) == 1:
         return covjson_list[0]

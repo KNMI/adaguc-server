@@ -11,6 +11,7 @@ KNMI
 from __future__ import annotations
 import logging
 import time
+from covjson_pydantic.parameter import Parameter
 from typing_extensions import Annotated
 
 from covjson_pydantic.coverage import Coverage, CoverageCollection
@@ -153,7 +154,7 @@ async def get_coll_inst_cube(
     translate_dims = get_translate_dims(metadata[collection_name])
 
     coveragejsons = []
-    parameters = {}
+    parameters: dict[str, Parameter] = {}
     datetime_arg = datetime_par
     if datetime_par is None:
         datetime_arg = "*"

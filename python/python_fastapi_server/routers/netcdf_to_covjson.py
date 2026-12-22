@@ -18,14 +18,12 @@ from covjson_pydantic.domain import Domain
 from covjson_pydantic.domain import DomainType
 from covjson_pydantic.domain import ValuesAxis
 from covjson_pydantic.ndarray import NdArrayFloat
-from covjson_pydantic.ndarray import TiledNdArray
 from covjson_pydantic.observed_property import ObservedProperty
 from covjson_pydantic.parameter import Parameter
 from covjson_pydantic.reference_system import ReferenceSystem
 from covjson_pydantic.reference_system import ReferenceSystemConnectionObject
 from covjson_pydantic.unit import Symbol
 from covjson_pydantic.unit import Unit
-from pydantic import AnyUrl
 from pydantic import AwareDatetime
 from pydantic import BaseModel
 
@@ -197,10 +195,6 @@ def netcdf_to_covjson(
         list[Coverage]: CoverageJSON objects for the variables and custom-dimension values
     """
 
-    axes: dict[str, ValuesAxis[AwareDatetime] | ValuesAxis[str] | ValuesAxis[float]] = {}
-    ranges: dict[str, NdArrayFloat | TiledNdArray | AnyUrl] = {}
-    parameters = dict()
-
     # float ta(time, height, y, x) ;
     netcdfdimname_to_covdimname = {"x": "x", "y": "y", "time": "t"}
     netcdfdimname_to_covdimname.update(translate_dims)
@@ -224,7 +218,8 @@ def netcdf_to_covjson(
         layer_dimensions = layer_metadata.get("dims") or {}
         dimensions_by_cdf_name = {dim["cdfName"]: dim for dim in layer_dimensions.values()}
 
-        # Get the names of the variable
+        # Axes, ranges and parameters belong to this variable only, they are not shared with other variables in the file.
+        axes: dict[str, ValuesAxis[AwareDatetime] | ValuesAxis[str] | ValuesAxis[float]] = {}
         axisnames = []
         shape = []
         # Every custom dimension of the variable: (axis index, CoverageJSON name, values)
@@ -267,7 +262,7 @@ def netcdf_to_covjson(
             else:
                 parameter_standard_name = variablename
 
-            parameters[layer_name] = Parameter(
+            parameter = Parameter(
                 # TODO: KDP-1622 Fix the difference in the ObservedProperty between DescribeCoverage from the
                 #  Adaguc Config and the NetCDF values
                 id=parameter_name,
@@ -279,7 +274,7 @@ def netcdf_to_covjson(
                 unit=unit,
             )
         else:
-            parameters[layer_name] = Parameter(
+            parameter = Parameter(
                 # TODO: KDP-1622 Fix the difference in the ObservedProperty between DescribeCoverage from the
                 #  Adaguc Config and the NetCDF values
                 observedProperty=ObservedProperty(label={"en": parameter_name}),
@@ -301,8 +296,8 @@ def netcdf_to_covjson(
                     custom[f"custom:{name}"] = axis_values[index]
                 values = variable_values[tuple(selection)]
 
-            ranges[layer_name] = NdArrayFloat(axisNames=axisnames, shape=shape, values=coverage_values(values))
+            ranges = {layer_name: NdArrayFloat(axisNames=axisnames, shape=shape, values=coverage_values(values))}
             domain = Domain(domainType=DomainType.grid, axes=axes, referencing=referencing, **custom)
-            coverages.append(Coverage(domain=domain, ranges=ranges, parameters=parameters))
+            coverages.append(Coverage(domain=domain, ranges=ranges, parameters={layer_name: parameter}))
 
     return coverages
