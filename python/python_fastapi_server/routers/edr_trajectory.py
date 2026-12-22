@@ -1,10 +1,13 @@
 """EDR 2D trajectories sampled in one native ADAGUC data request."""
 
+from __future__ import annotations
+
+from covjson_pydantic.coverage import Coverage, CoverageCollection
 from fastapi import APIRouter, Query, Request, Response
 from typing_extensions import Annotated
 
 from .covjsonresponse import CovJSONResponse, create_coveragejson_response
-from .trajectory_covjson import SectionCoverage, SectionCoverageCollection, sections_from_response
+from .trajectory_covjson import sections_from_response
 from .utils.edr_exception import EdrException, exc_failed_call
 from .utils.json_utils import pydantic_json_loads
 from .utils.native_grid import check_crs
@@ -28,13 +31,13 @@ router = APIRouter()
 
 @router.get(
     "/collections/{collection_name}/trajectory",
-    response_model=SectionCoverage | SectionCoverageCollection,
+    response_model=Coverage | CoverageCollection,
     response_class=CovJSONResponse,
     response_model_exclude_none=True,
 )
 @router.get(
     "/collections/{collection_name}/instances/{instance}/trajectory",
-    response_model=SectionCoverage | SectionCoverageCollection,
+    response_model=Coverage | CoverageCollection,
     response_class=CovJSONResponse,
     response_model_exclude_none=True,
 )
@@ -42,7 +45,7 @@ async def get_trajectory(
     collection_name: str,
     request: Request,
     response: Response,
-    coords: str | None = None,
+    coords: str,
     instance: str | None = None,
     datetime_par: str | None = Query(default=None, alias="datetime"),
     parameter_name: Annotated[str | None, Query(alias="parameter-name", min_length=1)] = None,
@@ -57,7 +60,9 @@ async def get_trajectory(
     if f not in ("CoverageJSON", "application/prs.coverage+json"):
         raise EdrException(400, "Trajectory currently supports CoverageJSON")
     if any(name in request.query_params for name in ("resolution_x", "resolution_y", "resolution-x", "resolution-y")):
-        raise EdrException(400, "Trajectory samples native grid cells; resolution_x, resolution_y, resolution-x and resolution-y are not supported")
+        raise EdrException(
+            400, "Trajectory samples native grid cells; resolution_x, resolution_y, resolution-x and resolution-y are not supported"
+        )
 
     metadata = await get_metadata(collection_name, response=response)
     dataset = get_dataset_from_collection(metadata, collection_name)

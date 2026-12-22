@@ -5,6 +5,8 @@ Author: Ernst de Vreede, 2023-11-23
 KNMI
 """
 
+from __future__ import annotations
+
 import itertools
 from collections import Counter
 import math
@@ -16,7 +18,7 @@ from covjson_pydantic.domain import Domain, ValuesAxis
 from covjson_pydantic.observed_property import (
     ObservedProperty as CovJsonObservedProperty,
 )
-from covjson_pydantic.parameter import Parameter as CovJsonParameter
+from covjson_pydantic.parameter import Parameter
 from covjson_pydantic.reference_system import (
     ReferenceSystem,
     ReferenceSystemConnectionObject,
@@ -135,7 +137,7 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
         custom_dim_names = [name for name in dims if name in custom_names]
         custom_combinations = list(itertools.product(*(try_numeric(dims[name]) for name in custom_dim_names))) if custom_dim_names else []
 
-        if reference_time_name:
+        if reference_time_name is not None:
             reference_time_value = dims.get(reference_time_name)[0]
 
         values = []
@@ -148,7 +150,7 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
             except ValueError:
                 values.append(None if value == "nodata" else value)
 
-        parameters: dict[str, CovJsonParameter] = {}
+        parameters: dict[str, Parameter] = {}
         ranges = {}
         param_metadata = get_param_metadata(layer_metadata, dataset_name)
         param_id = layer_name
@@ -161,12 +163,12 @@ def point_response_to_covjson(dats: list[dict[str, Any]], metadata: dict[str, An
             label={"en": param_metadata["observed_property_label"]},
         )
 
-        param = CovJsonParameter(
+        param = Parameter(
             id=param_id,
             observedProperty=observed_property,
             # description={"en":param_metadata["wms_layer_title"]}, # TODO in follow up
             unit=unit,
-            label={"en:": param_metadata["parameter_label"]},
+            label={"en": param_metadata["parameter_label"]},
         )
 
         parameters[param_id] = param
